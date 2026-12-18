@@ -109,6 +109,8 @@ void MainWindow::connectControllerSignals() {
     // Connect Process controller signals
     connect(mProcessController, &ProcessController::stateChanged,
             this, &MainWindow::onProcessStateChanged);
+    connect(mProcessController, &ProcessController::opcDataUpdated,
+            this, &MainWindow::onOPCDataUpdated);
     connect(mProcessController, &ProcessController::layerPreparedByPLC,
             this, [this]() {
                 textEdit->append("✓ Layer prepared by PLC - scanning initiated");
@@ -852,8 +854,7 @@ void MainWindow::onFileExit() {
         // Shut down OPC if initialized
         if (mOPCController && mOPCController->isInitialized()) {
             textEdit->append("Shutting down OPC server...");
-            // OPC shutdown is handled through SLMWorkerManager's stopWorkers
-            // No direct shutdown needed as the worker thread handles cleanupOPCController::writeEmergencyStop()
+            mOPCController->stop();
         }
         
         textEdit->append("=== Hardware shutdown complete. Exiting application. ===");
@@ -1348,15 +1349,15 @@ void MainWindow::onProcessStateChanged(int state) {
 }
 
 void MainWindow::updateDisplaysFromOPCData(const OPCServerManagerUA::OPCData& data) {
-    // Update UI displays from OPC UA data
-    sourceCylPos->display(data.sourceCylPosition);
-    sinkCylPos->display(data.sinkCylPosition);
-    g_sourceCylPos->display(data.g_sourceCylPosition);
-    g_sinkCylPos->display(data.g_sinkCylPosition);
-    stacksLeft->display(data.stacksLeft);
-    Ready2Powder->display(data.ready2Powder);
-    StartUpDone->display(data.startUpDone);
-    PowderSurfaceDone_2->display(data.powderSurfaceDone);
+    // Update UI displays from OPC UA data (always called on GUI thread)
+    if (sourceCylPos) sourceCylPos->display(data.sourceCylPosition);
+    if (sinkCylPos) sinkCylPos->display(data.sinkCylPosition);
+    if (g_sourceCylPos) g_sourceCylPos->display(data.g_sourceCylPosition);
+    if (g_sinkCylPos) g_sinkCylPos->display(data.g_sinkCylPosition);
+    if (stacksLeft) stacksLeft->display(data.stacksLeft);
+    if (Ready2Powder) Ready2Powder->display(data.ready2Powder);
+    if (StartUpDone) StartUpDone->display(data.startUpDone);
+    if (PowderSurfaceDone_2) PowderSurfaceDone_2->display(data.powderSurfaceDone);
 }
 
 // RUN MENU

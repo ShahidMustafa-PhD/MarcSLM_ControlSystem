@@ -378,6 +378,18 @@ void ProcessController::onSystemReady() {
     log("[STEP 2] Passing OPC manager reference to ScanStreamingManager...");
     mScanManager->setOPCManager(opcManager);
     log("[STEP 2] - OPC manager reference set");
+
+    // Pause local OPCController polling while production worker OPC is active
+    if (mOPCController) {
+        mOPCController->stopPolling();
+    }
+
+    // Wire production worker OPC telemetry -> ProcessController -> MainWindow (thread-safe queued)
+    disconnect(opcManager, &OPCServerManagerUA::dataUpdated, this, nullptr);
+    connect(opcManager, &OPCServerManagerUA::dataUpdated,
+            this, &ProcessController::onWorkerOPCDataUpdated, Qt::QueuedConnection);
+    opcManager->startPolling(250);
+    log("[STEP 2] - Production OPC background polling started (250ms interval)");
     log("");
 
     // ========== START PRODUCER/CONSUMER STREAMING ==========
@@ -412,13 +424,9 @@ void ProcessController::onSystemReady() {
     if (mScanManager->startProcess(marcPath, configPath)) {
         setState(Running);
         
-        // ========== CRITICAL FIX: START POLLING TIMER ==========
-        // We must start the timer to poll OPC for LaySurface_Done.
-        // Without this, notifyPLCPrepared() is never called.
-        if (!mTimer.isActive()) {
-            mTimer.start();
-            log("- Polling timer started (500ms interval)");
-        }
+        // Telemetry & layer-ready polling runs in opcManager's background thread (250ms),
+        // delivering updates to ProcessController and MainWindow via Qt::QueuedConnection
+        // without blocking the GUI thread.
 
         log("[STEP 3] - Producer thread started (reading *.marc)");
         log("[STEP 3] - Consumer thread started (owns Scanner, loads config.json)");
@@ -568,6 +576,11 @@ void ProcessController::shutdownOPCWorker() {
     qDebug() << "ProcessController::shutdownOPCWorker() - Requesting OPC shutdown...";
     mSLMWorkerManager->stopWorkers();
     qDebug() << "ProcessController::shutdownOPCWorker() - OPC shutdown complete";
+
+    // Resume local OPCController background polling if it is still connected
+    if (mOPCController && mOPCController->isInitialized()) {
+        mOPCController->startPolling(250);
+    }
 }
 
 // ========== LEGACY: TEST PROCESS MODE (NO OPC) ==========
@@ -607,36 +620,33 @@ void ProcessController::onTimerTick() {
     if (mState != Running) {
         return;
     }
-    
-    // ========== CRITICAL FIX: USE WORKER THREAD OPC MANAGER ==========
-    // In production mode, the active OPC connection lives in SLMWorkerManager's thread.
-    // mOPCController (GUI thread object) is likely uninitialized in this mode.
-    // We must poll the active manager.
-    
+
+    // Background polling threads on OPCServerManagerUA handle live reads without blocking the GUI thread.
+    // Only fall back to synchronous read if background polling is somehow inactive.
     if (mSLMWorkerManager) {
         OPCServerManagerUA* workerOPC = mSLMWorkerManager->getOPCManager();
         if (workerOPC && workerOPC->isInitialized()) {
-            OPCServerManagerUA::OPCData data;
-            // Direct read from the worker's manager (thread-safe)
-            if (workerOPC->readData(data)) {
-                // Manually trigger the update logic
-                onOPCDataUpdated(data);
-            } else {
-                // Reduce log spam
-                static int failCount = 0;
-                if (++failCount % 20 == 0) log("-- WARNING: OPC read failed (worker thread)");
+            if (!workerOPC->isPolling()) {
+                workerOPC->startPolling(250);
             }
             return;
         }
     }
 
-    // Legacy/Test Mode fallback: use the local OPCController
     if (mOPCController && mOPCController->isInitialized()) {
-        if (!mOPCController->readData()) {
-            static int failCount = 0;
-            if (++failCount % 20 == 0) log("-- WARNING: OPC read failed (local controller)");
+        OPCServerManagerUA* localOPC = mOPCController->getOPCServerManager();
+        if (localOPC && !localOPC->isPolling()) {
+            localOPC->startPolling(250);
         }
     }
+}
+
+void ProcessController::onWorkerOPCDataUpdated(const OPCServerManagerUA::OPCData& data) {
+    // Always forward live telemetry to GUI (cylinder positions, stacksLeft, status flags)
+    emit opcDataUpdated(data);
+
+    // Run production layer-ready handshake logic
+    onOPCDataUpdated(data);
 }
 
 void ProcessController::onOPCDataUpdated(const OPCServerManagerUA::OPCData& data) {

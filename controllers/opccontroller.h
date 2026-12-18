@@ -25,6 +25,9 @@ public:
     // Initialization
     bool initialize();
     bool isInitialized() const;
+    void startPolling(int intervalMs = 250);
+    void stopPolling();
+    void stop();
     
     // OPC Write Operations
     bool writeStartUp(bool value);

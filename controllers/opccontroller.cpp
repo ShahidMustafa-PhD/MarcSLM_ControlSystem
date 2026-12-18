@@ -68,6 +68,9 @@ OPCController::OPCController(QTextEdit* logWidget, QObject* parent)
 OPCController::~OPCController()
 {
     try {
+        if (mOPCServer) {
+            mOPCServer->stopPolling();
+        }
         // ========== OPCServerManagerUA will be deleted by Qt parent-child relationship ==========
         // Qt framework calls deleteLater() on children, ensuring safe cleanup
         // mOPCServer pointer becomes invalid after this dtor completes
@@ -134,6 +137,8 @@ bool OPCController::initialize()
         if (initResult) {
             log("? OPC UA Server initialized successfully");
             log("? Node IDs configured and ready");
+            mOPCServer->startPolling(250);
+            log("? Background OPC telemetry polling started (250ms interval)");
             log("========== OPC UA Initialization COMPLETE ==========");
             return true;
         } else {
@@ -163,6 +168,27 @@ bool OPCController::isInitialized() const
     } catch (...) {
         qCritical("Unknown exception in isInitialized()");
         return false;
+    }
+}
+
+void OPCController::startPolling(int intervalMs)
+{
+    if (mOPCServer && mOPCServer->isInitialized()) {
+        mOPCServer->startPolling(intervalMs);
+    }
+}
+
+void OPCController::stopPolling()
+{
+    if (mOPCServer) {
+        mOPCServer->stopPolling();
+    }
+}
+
+void OPCController::stop()
+{
+    if (mOPCServer) {
+        mOPCServer->stop();
     }
 }
 

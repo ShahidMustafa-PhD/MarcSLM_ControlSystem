@@ -113,6 +113,7 @@ signals:
     
     void layerPreparedByPLC();
     void layerScanned(int layerNumber);
+    void opcDataUpdated(const OPCServerManagerUA::OPCData& data);
     void statusMessage(const QString& msg);
     void error(const QString& msg);
 
@@ -120,6 +121,7 @@ private slots:
     // Timer-based polling (legacy mode)
     void onTimerTick();
     void onOPCDataUpdated(const OPCServerManagerUA::OPCData& data);
+    void onWorkerOPCDataUpdated(const OPCServerManagerUA::OPCData& data);
     void onScannerLayerCompleted(int layerNumber);
     
     // ========== INDUSTRIAL SLM THREAD LIFECYCLE SLOTS ==========

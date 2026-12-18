@@ -3,6 +3,7 @@
 
 #include <QObject>
 #include <QString>
+#include <QMetaType>
 #include <functional>
 #include <memory>
 #include <atomic>
@@ -139,6 +140,11 @@ public:
     bool isInitialized() const;
     void stop();  // NEW: Safely shut down OPC UA connection
 
+    // Background telemetry polling (runs off the GUI thread; emits dataUpdated)
+    void startPolling(int intervalMs = 250);
+    void stopPolling();
+    bool isPolling() const;
+
     void browseAddressSpace();
 
     // OPC Operations (identical interface to OPCServerManager)
@@ -183,7 +189,7 @@ public:
 signals:
     void logMessage(const QString& message);
     void connectionLost();
-    void dataUpdated(const OPCData& data);
+    void dataUpdated(const OPCServerManagerUA::OPCData& data);
 
 private:
     // ========== OPC UA Connection Management ==========
@@ -289,6 +295,14 @@ private:
     // std::thread mLayerPrepThread;
     // std::atomic<bool> mStopWorker{false};
     // std::atomic<bool> mLayerPrepRequested{false};
+
+    // ========== Background Telemetry Polling ==========
+    void pollingWorkerLoop();
+    std::mutex mPollMutex;
+    std::condition_variable mPollCv;
+    std::thread mPollThread;
+    std::atomic<bool> mPollingActive{false};
+    std::atomic<int> mPollIntervalMs{250};
 
     // ========== Real PLC Handshake State Tracking (MakeSurface / StartUpSequence) ==========
     // Tracks MakeSurface.Surfaces_Control (0=idle, 1=sink init, 2=source init/wait Source_Ready,
@@ -405,5 +419,7 @@ private:
     
     std::function<void(const QString&)> mLogCallback;
 };
+
+Q_DECLARE_METATYPE(OPCServerManagerUA::OPCData)
 
 #endif // OPCSERVERMANAGERUA_H

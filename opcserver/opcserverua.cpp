@@ -15,11 +15,20 @@ OPCServerManagerUA::OPCServerManagerUA(QObject* parent)
 	, mIsInitialized(false)
 	, mNamespaceIndex(DEFAULT_NAMESPACE_INDEX)
 {
+	// Register OPCData with Qt's meta-object system for cross-thread QueuedConnection delivery
+	static const int metaTypeId1 = qRegisterMetaType<OPCServerManagerUA::OPCData>("OPCServerManagerUA::OPCData");
+	static const int metaTypeId2 = qRegisterMetaType<OPCServerManagerUA::OPCData>("OPCData");
+	(void)metaTypeId1;
+	(void)metaTypeId2;
+
 	// UNUSED simulator thread - commented out (real PLC MakeSurface state machine is used)
 	// mLayerPrepThread = std::thread(&OPCServerManagerUA::layerPreparationWorker, this);
 }
 
 OPCServerManagerUA::~OPCServerManagerUA() {
+	// Stop background polling thread BEFORE acquiring mStateMutex to prevent deadlock
+	stopPolling();
+
 	// UNUSED simulator thread cleanup - commented out
 	/*
 	{
@@ -61,6 +70,9 @@ bool OPCServerManagerUA::isInitialized() const {
 }
 
 bool OPCServerManagerUA::initialize() {
+	// Ensure any previous polling thread is stopped before re-initializing
+	stopPolling();
+
 	std::scoped_lock lock(mStateMutex);
 
 	try {
@@ -569,6 +581,8 @@ bool OPCServerManagerUA::readData(OPCData& data) {
 		// ========== Stage 2: Read verified CODESYS PLC nodes ==========
 		int tempInt = 0;
 		bool coreSuccess = true;
+		bool cylReadOk = false;
+		bool surfacesControlRead = false;
 		int surfacesControl = 0;
 		bool startUpActive = false;
 
@@ -576,6 +590,7 @@ bool OPCServerManagerUA::readData(OPCData& data) {
 		if (readInt32Node(mNode_Marcer_Source_Cylinder_ActualPosition, tempInt)) {
 			data.sourceCylPosition = tempInt;
 			data.g_sourceCylPosition = tempInt; // Mirror: GVL.g_Marcer_Source_Cylinder_ActualPosition does not exist in PLC
+			cylReadOk = true;
 		}
 		else {
 			coreSuccess = false;
@@ -584,6 +599,7 @@ bool OPCServerManagerUA::readData(OPCData& data) {
 		if (readInt32Node(mNode_Marcer_Sink_Cylinder_ActualPosition, tempInt)) {
 			data.sinkCylPosition = tempInt;
 			data.g_sinkCylPosition = tempInt;   // Mirror: GVL.g_Marcer_Sink_Cylinder_ActualPosition does not exist in PLC
+			cylReadOk = true;
 		}
 		else {
 			coreSuccess = false;
@@ -602,6 +618,7 @@ bool OPCServerManagerUA::readData(OPCData& data) {
 		// 4=Source step, 5=Sweeper fwd (Rec 1), 6=Sweeper return (Rec 4) -> back to 3 or 0
 		if (readInt32Node(mNode_Surfaces_Control, tempInt)) {
 			surfacesControl = tempInt;
+			surfacesControlRead = true;
 		}
 		else {
 			coreSuccess = false;
@@ -633,21 +650,23 @@ bool OPCServerManagerUA::readData(OPCData& data) {
 			data.startUpDone = mStartUpCompleted ? 1 : 0;
 		}
 
-		// Derive Ready2Powder: PLC is parked in State 3 waiting for Layer_Ready (or State 0 after completing init)
-		data.ready2Powder = (surfacesControl == 3) ? 1 : 0;
+		if (surfacesControlRead) {
+			// Derive Ready2Powder: PLC is parked in State 3 waiting for Layer_Ready (or State 0 after completing init)
+			data.ready2Powder = (surfacesControl == 3) ? 1 : 0;
 
-		// Derive powderSurfaceDone rising edge from real MakeSurface sweep completion (States 4/5/6 -> 3 or 0)
-		// ProcessController::onOPCDataUpdated watches FALSE -> TRUE to wake ScanStreamingManager
-		if (mLayerPrepPending) {
-			if (surfacesControl >= 4 && surfacesControl <= 6) {
-				mLayerSawSweepState = true;
-			}
-			if (mLayerSawSweepState && (surfacesControl == 3 || surfacesControl == 0)) {
-				mLayerPrepPending = false;
-				mLayerSawSweepState = false;
-				mLayerPreparedLatched = true;
-				log(QString("PLC recoater sweep complete (Surfaces_Control=%1, Z_Stacks=%2)")
-					.arg(surfacesControl).arg(data.stacksLeft));
+			// Derive powderSurfaceDone rising edge from real MakeSurface sweep completion (States 4/5/6 -> 3 or 0)
+			// ProcessController::onOPCDataUpdated watches FALSE -> TRUE to wake ScanStreamingManager
+			if (mLayerPrepPending) {
+				if (surfacesControl >= 4 && surfacesControl <= 6) {
+					mLayerSawSweepState = true;
+				}
+				if (mLayerSawSweepState && (surfacesControl == 3 || surfacesControl == 0)) {
+					mLayerPrepPending = false;
+					mLayerSawSweepState = false;
+					mLayerPreparedLatched = true;
+					log(QString("PLC recoater sweep complete (Surfaces_Control=%1, Z_Stacks=%2)")
+						.arg(surfacesControl).arg(data.stacksLeft));
+				}
 			}
 		}
 		data.powderSurfaceDone = mLayerPreparedLatched ? 1 : 0;
@@ -693,7 +712,7 @@ bool OPCServerManagerUA::readData(OPCData& data) {
 		*/
 
 		// ========== Stage 3: Emit signal OUTSIDE locks ==========
-		if (coreSuccess) {
+		if (coreSuccess || cylReadOk) {
 			emit dataUpdated(data);
 		}
 
@@ -1215,7 +1234,71 @@ void OPCServerManagerUA::layerPreparationWorker() {
 }
 */
 
+void OPCServerManagerUA::startPolling(int intervalMs) {
+	if (intervalMs < 50) {
+		intervalMs = 50;
+	}
+	mPollIntervalMs.store(intervalMs);
+
+	if (!isInitialized()) {
+		return;
+	}
+
+	std::lock_guard<std::mutex> lock(mPollMutex);
+	if (mPollingActive.load() && mPollThread.joinable()) {
+		return;
+	}
+
+	// Clean up a previously exited thread if still joinable
+	if (mPollThread.joinable()) {
+		mPollThread.join();
+	}
+
+	mPollingActive.store(true);
+	mPollThread = std::thread(&OPCServerManagerUA::pollingWorkerLoop, this);
+}
+
+void OPCServerManagerUA::stopPolling() {
+	std::thread threadToJoin;
+	{
+		std::lock_guard<std::mutex> lock(mPollMutex);
+		mPollingActive.store(false);
+		if (mPollThread.joinable() && mPollThread.get_id() != std::this_thread::get_id()) {
+			threadToJoin = std::move(mPollThread);
+		}
+	}
+	mPollCv.notify_all();
+
+	if (threadToJoin.joinable()) {
+		threadToJoin.join();
+	}
+}
+
+bool OPCServerManagerUA::isPolling() const {
+	return mPollingActive.load();
+}
+
+void OPCServerManagerUA::pollingWorkerLoop() {
+	while (mPollingActive.load()) {
+		if (!isInitialized()) {
+			mPollingActive.store(false);
+			break;
+		}
+
+		OPCData data;
+		readData(data);
+
+		std::unique_lock<std::mutex> lk(mPollMutex);
+		mPollCv.wait_for(lk, std::chrono::milliseconds(mPollIntervalMs.load()), [this] {
+			return !mPollingActive.load();
+		});
+	}
+}
+
 void OPCServerManagerUA::stop() {
+	// Stop background polling thread BEFORE disconnecting mClient
+	stopPolling();
+
 	bool wasInitialized = false;
 
 	{
