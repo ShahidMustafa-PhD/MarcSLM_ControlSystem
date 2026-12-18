@@ -1,9 +1,19 @@
 cmake_minimum_required(VERSION 3.16)
+
+# Early Environment Validation for Windows/MSVC
+if(MSVC OR (WIN32 AND CMAKE_CXX_COMPILER_ID STREQUAL "MSVC"))
+    if(NOT DEFINED ENV{INCLUDE} OR NOT DEFINED ENV{LIB})
+        message(WARNING "Visual Studio environment variables (INCLUDE/LIB) are not set.\n"
+                        "When using Ninja, you MUST run CMake from an 'x64 Native Tools Command Prompt'.\n"
+                        "Falling back to path search, which may result in LNK1104 or LNK1112 errors.")
+    endif()
+endif()
+
 project(MarcSLM_ControlSystem LANGUAGES CXX C)
 
 # Enforce x64 build - project requires x64 vcpkg packages
 if(NOT CMAKE_SIZEOF_VOID_P EQUAL 8)
-    #message(FATAL_ERROR "This project requires a 64-bit (x64) build.\n\nTo build for x64, use:\n  cmake -S . -B build-x64 -A x64 -DCMAKE_TOOLCHAIN_FILE=C:/vcpkg/scripts/buildsystems/vcpkg.cmake\n  cmake --build build-x64 --config Release\n\nOr use the x64-release preset if your environment supports it.\n\n32-bit builds are not supported.")
+    message(FATAL_ERROR "This project requires a 64-bit (x64) build.\n\nTo build for x64, use:\n  cmake -S . -B build-x64 -A x64 -DCMAKE_TOOLCHAIN_FILE=C:/vcpkg/scripts/buildsystems/vcpkg.cmake\n  cmake --build build-x64 --config Release\n\nOr use the x64-release preset if your environment supports it.\n\n32-bit builds are not supported.")
 endif()
 
 # C++ Version

@@ -40,8 +40,8 @@ ScanStreamingManager::~ScanStreamingManager() {
 
 bool ScanStreamingManager::loadScanConfig(const std::wstring& configJsonPath) {
     try {
-        // Convert wstring to string for BuildStyleLibrary
-        std::string path(configJsonPath.begin(), configJsonPath.end());
+        // Convert wstring to UTF-8 string using Qt
+        std::string path = QString::fromStdWString(configJsonPath).toUtf8().toStdString();
         
         if (!mBuildStyles.loadFromJson(path)) {
             emit error(QString::fromStdString("- Failed to parse buildStyles from: " + path));

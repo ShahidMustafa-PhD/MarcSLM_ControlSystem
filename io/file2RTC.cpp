@@ -1,4 +1,5 @@
 #include "file2RTC.h"
+#include <QString>
 #include <sstream>
 #include <iomanip>
 #include <cmath>

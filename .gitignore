@@ -1,26 +1,46 @@
-# Visual Studio files
+# Visual Studio / IDE files
 .vs/
 *.VC.db
 *.VC.opendb
 *.user
 *.suo
+CMakeSettings.json.user
 
-# Build folders
+# Build folders & CMake/Ninja artifacts
 build/
-build-win64/
+build-*/
 out/
-*.o
-*.obj
-*.exe
-*.dll
+install/
+.cmake/
 CMakeFiles/
 CMakeCache.txt
 cmake_install.cmake
 Makefile
-install/
+build.ninja
+.ninja_deps
+.ninja_log
+VSInheritEnvironments.txt
+*_autogen/
+
+# Compiled binaries & intermediates (keep required vendor .lib in RTC5 Files/)
+*.o
+*.obj
+*.exe
+*.dll
+*.pdb
+*.ilk
+*.exp
+
+# Runtime project data, slice files, and generated outputs
+Femure_Build/
 Untitled_Build/
-Femure_Build/svgOutput
+Untitled_Build2/
 Models/
+newproject/
+svgOutput/
+*.marc
+*.build
+*.backup
 
 # Qt / IDE files
 *.pro.user

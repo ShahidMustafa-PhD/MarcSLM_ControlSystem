@@ -225,14 +225,14 @@ private:
      * Thread-safe: called with mutex locked.
      * Returns false if read fails or type mismatch.
      */
-    bool readInt32Node(const UA_NodeId& nodeId, int& value);
+    bool readInt32Node(const UA_NodeId& nodeId, int& value, bool logErrors = true);
     
     /**
      * Reads a boolean from OPC UA node.
      * Thread-safe: called with mutex locked.
      * Returns false if read fails or type mismatch.
      */
-    bool readBoolNode(const UA_NodeId& nodeId, bool& value);
+    bool readBoolNode(const UA_NodeId& nodeId, bool& value, bool logErrors = true);
     
     /**
      * Writes a 32-bit integer to OPC UA node.
@@ -254,8 +254,8 @@ private:
     
     void log(const QString& message);
 
-    // ========== Layer Preparation Simulation ==========
-    void layerPreparationWorker();
+    // ========== Layer Preparation Simulation (UNUSED - commented out) ==========
+    // void layerPreparationWorker();
     
     // ========== Synchronization & State Management ==========
     
@@ -283,12 +283,21 @@ private:
      */
     mutable std::mutex mUaCallMutex;
 
-    // NEW: Mutex and CV for layer preparation simulation
-    std::mutex mLayerPrepMutex;
-    std::condition_variable mLayerPrepCv;
-    std::thread mLayerPrepThread;
-    std::atomic<bool> mStopWorker{false};
-    std::atomic<bool> mLayerPrepRequested{false};
+    // NEW: Mutex and CV for layer preparation simulation (UNUSED - commented out; real PLC state machine is used)
+    // std::mutex mLayerPrepMutex;
+    // std::condition_variable mLayerPrepCv;
+    // std::thread mLayerPrepThread;
+    // std::atomic<bool> mStopWorker{false};
+    // std::atomic<bool> mLayerPrepRequested{false};
+
+    // ========== Real PLC Handshake State Tracking (MakeSurface / StartUpSequence) ==========
+    // Tracks MakeSurface.Surfaces_Control (0=idle, 1=sink init, 2=source init/wait Source_Ready,
+    // 3=wait Layer_Ready, 4=source step, 5=sweeper fwd, 6=sweeper return)
+    std::atomic<bool> mLayerPrepPending{false};
+    std::atomic<bool> mLayerSawSweepState{false};
+    std::atomic<bool> mLayerPreparedLatched{false};
+    std::atomic<bool> mStartUpRequested{false};
+    std::atomic<bool> mStartUpCompleted{false};
     
     /**
      * Flag indicating connection loss was detected.
@@ -330,39 +339,51 @@ private:
     // Note: All UA_NodeIds are now created with UA_NODEID_STRING_ALLOC
     // and properly cleaned up in destructor via clearAllNodeIds()
     
-    // MakeSurface nodes
-    UA_NodeId mNode_layersMax;
-    UA_NodeId mNode_delta_Source;
-    UA_NodeId mNode_delta_Sink;
-    UA_NodeId mNode_MakeSurface_Done;
-    UA_NodeId mNode_Marcer_Source_Cylinder_ActualPosition;
-    UA_NodeId mNode_Marcer_Sink_Cylinder_ActualPosition;
+    // MakeSurface nodes (verified in CODESYS Symbol Configuration)
+    UA_NodeId mNode_Z_Stacks = UA_NODEID_NULL;
+    // UA_NodeId mNode_layersMax;  // Redundant alias for MakeSurface.Z_Stacks
+    UA_NodeId mNode_delta_Source = UA_NODEID_NULL;
+    UA_NodeId mNode_delta_Sink = UA_NODEID_NULL;
+    UA_NodeId mNode_Surfaces_Control = UA_NODEID_NULL;
+    UA_NodeId mNode_Source_Ready = UA_NODEID_NULL;
+    UA_NodeId mNode_Layer_Ready = UA_NODEID_NULL;
+    UA_NodeId mNode_SurfaceStepFlag = UA_NODEID_NULL;
+    // UA_NodeId mNode_MakeSurface_Done;  // Does not exist in CODESYS project
+    UA_NodeId mNode_Marcer_Source_Cylinder_ActualPosition = UA_NODEID_NULL;
+    UA_NodeId mNode_Marcer_Sink_Cylinder_ActualPosition = UA_NODEID_NULL;
     
-    // GVL nodes
-    UA_NodeId mNode_StartSurfaces;
-    UA_NodeId mNode_g_Marcer_Source_Cylinder_ActualPosition;
-    UA_NodeId mNode_g_Marcer_Sink_Cylinder_ActualPosition;
+    // GVL nodes (verified in CODESYS Symbol Configuration)
+    UA_NodeId mNode_StartSurfaces = UA_NODEID_NULL;
+    // UA_NodeId mNode_g_Marcer_Source_Cylinder_ActualPosition;  // Does not exist in CODESYS project
+    // UA_NodeId mNode_g_Marcer_Sink_Cylinder_ActualPosition;    // Does not exist in CODESYS project
+
+    // Optional GVL FHPP_CTRL sub-member nodes (for homing verification & active-low E-Stop)
+    UA_NodeId mNode_Source_HomingValid = UA_NODEID_NULL;
+    UA_NodeId mNode_Sink_HomingValid = UA_NODEID_NULL;
+    UA_NodeId mNode_Sweeper_HomingValid = UA_NODEID_NULL;
+    UA_NodeId mNode_Source_Stop = UA_NODEID_NULL;
+    UA_NodeId mNode_Sink_Stop = UA_NODEID_NULL;
+    UA_NodeId mNode_Sweeper_Stop = UA_NODEID_NULL;
     
-    // Prepare2Process nodes
-    UA_NodeId mNode_LaySurface;
-    UA_NodeId mNode_LaySurface_Done;
-    UA_NodeId mNode_Step_Sink;
-    UA_NodeId mNode_Step_Source;
-    UA_NodeId mNode_Lay_Stacks;
+    // Prepare2Process nodes (DISABLED: Prepare2Process POU is empty and not exported in CODESYS)
+    // UA_NodeId mNode_LaySurface;
+    // UA_NodeId mNode_LaySurface_Done;
+    // UA_NodeId mNode_Step_Sink;
+    // UA_NodeId mNode_Step_Source;
+    // UA_NodeId mNode_Lay_Stacks;
     
-    // StartUpSequence nodes
-    UA_NodeId mNode_StartUp;
-    UA_NodeId mNode_StartUp_Done;
+    // StartUpSequence nodes (verified in CODESYS Symbol Configuration)
+    UA_NodeId mNode_StartUp = UA_NODEID_NULL;
+    // UA_NodeId mNode_StartUp_Done;  // Does not exist in CODESYS project
     
-    // Readback nodes (for async reading)
-    UA_NodeId mNode_Marcer_Source_Cylinder_ActualPosition_Read;
-    UA_NodeId mNode_Marcer_Sink_Cylinder_ActualPosition_Read;
-    UA_NodeId mNode_Z_Stacks;
-    UA_NodeId mNode_MakeSurface_Done_Read;
-    UA_NodeId mNode_StartUp_Done_Read;
-    UA_NodeId mNode_g_Marcer_Source_Cylinder_ActualPosition_Read;
-    UA_NodeId mNode_g_Marcer_Sink_Cylinder_ActualPosition_Read;
-    UA_NodeId mNode_LaySurface_Done_Read;
+    // Readback nodes (REDUNDANT - commented out; OPC UA uses the same NodeId for read and write)
+    // UA_NodeId mNode_Marcer_Source_Cylinder_ActualPosition_Read;
+    // UA_NodeId mNode_Marcer_Sink_Cylinder_ActualPosition_Read;
+    // UA_NodeId mNode_MakeSurface_Done_Read;
+    // UA_NodeId mNode_StartUp_Done_Read;
+    // UA_NodeId mNode_g_Marcer_Source_Cylinder_ActualPosition_Read;
+    // UA_NodeId mNode_g_Marcer_Sink_Cylinder_ActualPosition_Read;
+    // UA_NodeId mNode_LaySurface_Done_Read;
     
     // ========== Internal Cleanup Helper ==========
     
