@@ -3,6 +3,7 @@
 #include "readSlices.h"
 #include <fstream>
 #include <memory>
+#include <optional>
 #include <stdexcept>
 
 namespace marc {
@@ -49,6 +50,11 @@ private:
     std::ifstream m_ifstream;
     MarcHeader m_header{};
     uint32_t m_currentLayerIndex{0};
+    uint32_t m_layersReadFromStream{0};
+    float m_prevLayerHeight{0.0f};
+    float m_lastValidThickness{0.050f};
+    bool m_hasPrevLayer{false};
+    std::optional<Layer> m_bufferedLayer;
 
     // Low-level read helpers
     template <typename T>

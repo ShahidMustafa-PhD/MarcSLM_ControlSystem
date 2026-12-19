@@ -556,18 +556,25 @@ void SLMWorkerManager::stopWorkers()
 void SLMWorkerManager::emergencyStop()
 {
     // ========== EMERGENCY SHUTDOWN =========
-    // Fastest possible shutdown, minimal error handling
+    // Thread-safe shutdown with proper mutex synchronization
 
     qDebug() << "SLMWorkerManager::emergencyStop() - EMERGENCY STOP ACTIVATED";
+
+    if (mShuttingDown) {
+        return;
+    }
 
     try {
         mShuttingDown = true;
 
-        // Signal threads to stop immediately
-        mOPCRunning.store(false);
+        // Signal threads to stop immediately (hold mOPCMutex to prevent lost wakeup)
+        {
+            std::lock_guard<std::mutex> lk(mOPCMutex);
+            mOPCRunning.store(false);
+        }
         mOPCCv.notify_all();
 
-        // Join threads with timeout
+        // Join threads cleanly
         if (mOPCThread.joinable()) {
             try {
                 mOPCThread.join();

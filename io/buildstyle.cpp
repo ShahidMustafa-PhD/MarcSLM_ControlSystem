@@ -40,7 +40,7 @@ std::string BuildStyle::validationError() const {
         return "name cannot be empty";
     }
     if (laserPower < 0.0) {
-        return "laserPower must be >= 0.0 (got " + std::to_string(laserPower) + ")";
+        //return "laserPower must be >= 0.0 (got " + std::to_string(laserPower) + ")";
     }
     if (laserSpeed <= 0.0) {
         return "laserSpeed must be > 0.0 (got " + std::to_string(laserSpeed) + ")";

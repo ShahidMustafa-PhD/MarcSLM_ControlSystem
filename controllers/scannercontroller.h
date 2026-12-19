@@ -2,6 +2,9 @@
 #define SCANNERCONTROLLER_H
 
 #include <QObject>
+#include <atomic>
+#include <thread>
+#include <mutex>
 #include "Scanner.h"
 
 class QTextEdit;
@@ -34,6 +37,11 @@ public:
     bool runDiagnostics();
     bool drawPilotSquare(long centerX, long centerY, long sizeHalf);
     bool performLayerScanningTest();
+
+    // Isolated Pilot-Mode Scanner Test (acquires RTC5 on worker thread, marks N squares at low speed, releases all resources)
+    bool startPilotSquareTest(int repeatCount, double squareSizeMm, double markSpeedBitsPerMs);
+    void stopPilotSquareTest();
+    bool isPilotTestRunning() const { return mPilotTestRunning.load(); }
     
     // Configuration
     void setLaserPower(UINT power);
@@ -57,11 +65,20 @@ signals:
     void statusMessage(const QString& msg);
     void errorMessage(const QString& msg);
     void logMessage(const QString& msg);
+    void pilotTestProgress(int currentSquare, int totalSquares);
+    void pilotTestFinished(bool success, const QString& summary);
 
 private:
     Scanner* mScanner;
     QTextEdit* mLogWidget;
     int mLayersProcessed;
+
+    // Isolated pilot-mode scanner test worker state
+    std::thread mPilotTestThread;
+    std::mutex mPilotTestMutex;
+    std::atomic<bool> mPilotTestRunning{false};
+    std::atomic<bool> mPilotAbortRequested{false};
+    void pilotSquareWorkerFunc(int repeatCount, double squareSizeMm, double markSpeedBitsPerMs);
     
     static constexpr int MAX_PILOT_LAYERS = 20;
     

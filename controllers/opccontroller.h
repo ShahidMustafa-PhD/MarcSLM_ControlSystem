@@ -34,7 +34,9 @@ public:
     bool writePowderFillParameters(int layers, int deltaSource, int deltaSink);
     bool writeLayerParameters(int layers, int deltaSource, int deltaSink);
     bool writeBottomLayerParameters(int layers, int deltaSource, int deltaSink);
+    bool writeStopProcess();
     bool writeEmergencyStop();
+    bool writeReleaseDriveStops();
     bool writeCylinderPosition(bool isSource, int position);
     
     // OPC Read Operations

@@ -152,7 +152,9 @@ public:
     bool writePowderFillParameters(int layers, int deltaSource, int deltaSink);
     bool writeLayerParameters(int layers, int deltaSource, int deltaSink);
     bool writeBottomLayerParameters(int layers, int deltaSource, int deltaSink);
+    bool writeStopProcess();
     bool writeEmergencyStop();
+    bool writeReleaseDriveStops();
     bool writeCylinderPosition(bool isSource, int position);
     
     // ========== Bidirectional Layer Synchronization (OPC UA) ==========
@@ -179,6 +181,7 @@ public:
         int ready2Powder = 0;
         int startUpDone = 0;
         int powderSurfaceDone = 0;
+        uint64_t completedSweepSequence = 0;
     };
 
     bool readData(OPCData& data);
@@ -223,6 +226,9 @@ private:
      * Called only from initialize() under lock.
      */
     void setupNodeIds();
+    void probeOptionalNodes();
+    void checkAndPrepareDrivesForMotion();
+    QStringList browseChildNodes(const QString& parentNodeIdStr);
     
     // ========== Read/Write Helpers (Thread-Safe) ==========
     
@@ -254,7 +260,7 @@ private:
      * Thread-safe: called with mutex locked.
      * Manages UA_Variant lifecycle (init/clear).
      */
-    bool writeBoolNode(const UA_NodeId& nodeId, bool value);
+    bool writeBoolNode(const UA_NodeId& nodeId, bool value, bool logErrors = true);
     
     // ========== Logging Helper ==========
     
@@ -310,6 +316,9 @@ private:
     std::atomic<bool> mLayerPrepPending{false};
     std::atomic<bool> mLayerSawSweepState{false};
     std::atomic<bool> mLayerPreparedLatched{false};
+    std::atomic<int> mPendingInitialZStacks{0};
+    std::atomic<uint64_t> mCompletedSweepSequence{0};
+    std::atomic<int> mLastSurfacesControl{-1};
     std::atomic<bool> mStartUpRequested{false};
     std::atomic<bool> mStartUpCompleted{false};
     
@@ -371,13 +380,31 @@ private:
     // UA_NodeId mNode_g_Marcer_Source_Cylinder_ActualPosition;  // Does not exist in CODESYS project
     // UA_NodeId mNode_g_Marcer_Sink_Cylinder_ActualPosition;    // Does not exist in CODESYS project
 
-    // Optional GVL FHPP_CTRL sub-member nodes (for homing verification & active-low E-Stop)
+    // Optional GVL FHPP_CTRL sub-member nodes (for live position, homing verification & active-low E-Stop)
+    UA_NodeId mNode_Live_Source_ActualPosition = UA_NODEID_NULL;
+    UA_NodeId mNode_Live_Sink_ActualPosition = UA_NODEID_NULL;
+    std::atomic<bool> mLiveSourcePosSupported{false};
+    std::atomic<bool> mLiveSinkPosSupported{false};
+    std::atomic<bool> mHomingNodesSupported{false};
+
     UA_NodeId mNode_Source_HomingValid = UA_NODEID_NULL;
     UA_NodeId mNode_Sink_HomingValid = UA_NODEID_NULL;
     UA_NodeId mNode_Sweeper_HomingValid = UA_NODEID_NULL;
     UA_NodeId mNode_Source_Stop = UA_NODEID_NULL;
     UA_NodeId mNode_Sink_Stop = UA_NODEID_NULL;
     UA_NodeId mNode_Sweeper_Stop = UA_NODEID_NULL;
+    UA_NodeId mNode_Source_EnableDrive = UA_NODEID_NULL;
+    UA_NodeId mNode_Sink_EnableDrive = UA_NODEID_NULL;
+    UA_NodeId mNode_Sweeper_EnableDrive = UA_NODEID_NULL;
+    UA_NodeId mNode_Source_Fault = UA_NODEID_NULL;
+    UA_NodeId mNode_Sink_Fault = UA_NODEID_NULL;
+    UA_NodeId mNode_Sweeper_Fault = UA_NODEID_NULL;
+    UA_NodeId mNode_Source_ResetFault = UA_NODEID_NULL;
+    UA_NodeId mNode_Sink_ResetFault = UA_NODEID_NULL;
+    UA_NodeId mNode_Sweeper_ResetFault = UA_NODEID_NULL;
+    UA_NodeId mNode_Source_StartTask = UA_NODEID_NULL;
+    UA_NodeId mNode_Sink_StartTask = UA_NODEID_NULL;
+    UA_NodeId mNode_Sweeper_StartTask = UA_NODEID_NULL;
     
     // Prepare2Process nodes (DISABLED: Prepare2Process POU is empty and not exported in CODESYS)
     // UA_NodeId mNode_LaySurface;

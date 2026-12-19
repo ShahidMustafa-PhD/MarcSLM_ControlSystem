@@ -180,7 +180,7 @@ public:
     bool setScannerDelays(UINT jump, UINT mark, UINT polygon);
 
     // List management helpers
-    bool waitForListCompletion(UINT timeoutMs = 5000);
+    bool waitForListCompletion(UINT timeoutMs = 5000, const std::atomic<bool>* abortFlag = nullptr);
     UINT getListSpace();
 
     // Callbacks for logging
@@ -219,6 +219,7 @@ private:
     void terminateDLL();
 
     // Unlocked helpers to avoid re-entrant deadlocks
+    bool stopScanningUnlocked();
     bool plotLineUnlocked(const Point& destination);
     bool jumpToUnlocked(const Point& destination);
     bool markToUnlocked(const Point& destination);

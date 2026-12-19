@@ -78,13 +78,21 @@ public:
     // Slice-file driven SLM process with OPC synchronization
     // Thread startup order: OPC ? Consumer ? Producer
     // Consumer thread loads BuildStyleLibrary from configJsonPath before initialization
-    bool startProcess(const std::wstring& marcPath, const std::wstring& configJsonPath);
+    bool startProcess(const std::wstring& marcPath, const std::wstring& configJsonPath, size_t startLayerIndex = 0);
     
     // ========== TEST MODE ========= =
     // Synthetic layer generation without MARC file
     // Consumer generates test patterns, OPC disabled
     bool startTestProcess(float testLayerThickness, size_t testLayerCount);
     
+    // Pause cleanly after completing the active layer, and resume from the remembered next layer
+    void requestPause();
+    bool resumeProcess();
+    bool isPauseRequested() const { return mPauseRequested.load(); }
+    bool isPaused() const { return mPaused.load(); }
+    uint32_t nextLayerToResume() const { return mNextLayerToResume.load(); }
+    bool isRunning() const { return mIsRunning.load(); }
+
     // Stop gracefully (all threads must exit safely)
     void stopProcess();
     
@@ -104,6 +112,12 @@ public:
     // ========== OPC INTEGRATION ========= =
     // Set OPC UA manager reference (called from SLMWorkerManager)
     void setOPCManager(OPCServerManagerUA* opcMgr) { mOPCManager = opcMgr; }
+
+    // Set GUI default Delta Source / Delta Sink (microns) used when MARC thickness is absent or overfeed is configured
+    void setDefaultLayerDeltasMicrons(int deltaSourceMicrons, int deltaSinkMicrons) {
+        mDefaultDeltaSourceMicrons.store(deltaSourceMicrons > 0 ? deltaSourceMicrons : 50);
+        mDefaultDeltaSinkMicrons.store(deltaSinkMicrons > 0 ? deltaSinkMicrons : 50);
+    }
     
     // Signal OPC UA that layer execution is complete (for future bidirectional sync)
     void notifyLayerExecutionComplete(uint32_t layerNumber);
@@ -115,6 +129,8 @@ signals:
     void finished();
     void error(const QString& message);
     void layerExecuted(uint32_t layerNumber);
+    void layerInfoUpdated(uint32_t layerNumber, uint32_t totalLayers, float layerHeightMm, float layerThicknessMm);
+    void pausedAtLayer(int nextLayerNumber, int completedLayers, int totalLayers);
     void configLoaded(const QString& configPath);
 
 public slots:
@@ -124,7 +140,7 @@ public slots:
 private:
     // ========== PRODUCER THREAD ==========
     // Streams layers from MARC file and converts to command blocks with parameters
-    void producerThreadFunc(const std::wstring& marcPath);
+    void producerThreadFunc(const std::wstring& marcPath, size_t startLayerIndex);
     
     // ========== PRODUCER THREAD (TEST MODE) ========= =
     // Generates synthetic layers for testing (runs in consumer thread in test mode)
@@ -156,12 +172,18 @@ private:
     std::condition_variable mCvPLCNotified;       // wake consumer when OPC signals "layer prepared"
     std::condition_variable mCvOPCReady;          // wake main thread when OPC initialized
     std::condition_variable mCvLayerRequested;    // NEW: wake producer when consumer requests next layer
+    std::condition_variable mCvResume;            // wake consumer when resuming from pause or stopping
+    void notifyAllWaiters();
     
     std::deque<std::shared_ptr<marc::RTCCommandBlock>> mQueue;
     size_t mMaxQueue{1}; // INDUSTRIAL REFINEMENT: Queue size is 1 for single-piece flow
     
     // ========== CONTROL FLAGS ==========
+    std::atomic<bool> mIsRunning{false};
     std::atomic<bool> mStopRequested{false};
+    std::atomic<bool> mPauseRequested{false};
+    std::atomic<bool> mPaused{false};
+    std::atomic<uint32_t> mNextLayerToResume{0};
     std::atomic<bool> mPLCPrepared{false};
     std::atomic<bool> mOPCInitialized{false};
     std::atomic<bool> mEmergencyStopFlag{false};
@@ -203,4 +225,6 @@ private:
     // ========== OPC INTEGRATION =========
     // Reference to OPC UA manager (owned by SLMWorkerManager OPC worker thread)
     OPCServerManagerUA* mOPCManager{nullptr};
+    std::atomic<int> mDefaultDeltaSourceMicrons{50};
+    std::atomic<int> mDefaultDeltaSinkMicrons{50};
 };

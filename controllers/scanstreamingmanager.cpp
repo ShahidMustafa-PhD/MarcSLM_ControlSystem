@@ -66,9 +66,16 @@ bool ScanStreamingManager::loadScanConfig(const std::wstring& configJsonPath) {
 // PUBLIC INTERFACE - MAIN THREAD
 // ============================================================================
 
-bool ScanStreamingManager::startProcess(const std::wstring& marcPath, const std::wstring& configJsonPath) {
+bool ScanStreamingManager::startProcess(const std::wstring& marcPath, const std::wstring& configJsonPath, size_t startLayerIndex) {
+    // Reap finished threads from any completed previous run before checking active state
+    if (!mIsRunning.load()) {
+        if (mTestProducerThread.joinable()) mTestProducerThread.join();
+        if (mProducerThread.joinable()) mProducerThread.join();
+        if (mConsumerThread.joinable()) mConsumerThread.join();
+    }
+
     // Sanity check: ensure no threads already running
-    if (mProducerThread.joinable() || mConsumerThread.joinable()) {
+    if (mIsRunning.load() || mProducerThread.joinable() || mConsumerThread.joinable()) {
         emit error("Process already running");
         return false;
     }
@@ -93,6 +100,9 @@ bool ScanStreamingManager::startProcess(const std::wstring& marcPath, const std:
     // Reset state
     mStopRequested = false;
     mEmergencyStopFlag = false;
+    mPauseRequested = false;
+    mPaused = false;
+    mNextLayerToResume = static_cast<uint32_t>(startLayerIndex + 1);
     mPLCPrepared = false;
     mOPCInitialized = false;
     mLayersProduced = 0;
@@ -102,6 +112,7 @@ bool ScanStreamingManager::startProcess(const std::wstring& marcPath, const std:
     mProcessMode = ProcessMode::Production;  // PRODUCTION MODE
     mProducerFinished = false;
     mLayerRequested = false;
+    mIsRunning = true;
     
     {
         std::lock_guard<std::mutex> lk(mMutex);
@@ -140,6 +151,7 @@ bool ScanStreamingManager::startProcess(const std::wstring& marcPath, const std:
             );
             
             if (!opc_ready) {
+                mIsRunning = false;
                 emit error("ERROR: OPC Manager failed to initialize within timeout");
                 return false;
             }
@@ -166,7 +178,7 @@ bool ScanStreamingManager::startProcess(const std::wstring& marcPath, const std:
     // ========== INDUSTRIAL PRACTICE: Producer streams MARC AFTER consumer ready ==========
     // Producer reads layers sequentially with low memory footprint
     // Producer waits on bounded queue if consumer is slow
-    mProducerThread = std::thread(&ScanStreamingManager::producerThreadFunc, this, marcPath);
+    mProducerThread = std::thread(&ScanStreamingManager::producerThreadFunc, this, marcPath, startLayerIndex);
 
     emit statusMessage("- STEP 3 COMPLETE: Producer thread streaming MARC file");
     emit statusMessage("━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━");
@@ -183,8 +195,15 @@ bool ScanStreamingManager::startProcess(const std::wstring& marcPath, const std:
 
 // ========== NEW: TEST PROCESS MODE ==========
 bool ScanStreamingManager::startTestProcess(float testLayerThickness, size_t testLayerCount) {
+    // Reap finished threads from any completed previous run
+    if (!mIsRunning.load()) {
+        if (mTestProducerThread.joinable()) mTestProducerThread.join();
+        if (mProducerThread.joinable()) mProducerThread.join();
+        if (mConsumerThread.joinable()) mConsumerThread.join();
+    }
+
     // Sanity check: ensure no threads already running
-    if (mProducerThread.joinable() || mConsumerThread.joinable() || mTestProducerThread.joinable()) {
+    if (mIsRunning.load() || mProducerThread.joinable() || mConsumerThread.joinable() || mTestProducerThread.joinable()) {
         emit error("Process already running");
         return false;
     }
@@ -209,6 +228,9 @@ bool ScanStreamingManager::startTestProcess(float testLayerThickness, size_t tes
     // Reset state
     mStopRequested = false;
     mEmergencyStopFlag = false;
+    mPauseRequested = false;
+    mPaused = false;
+    mNextLayerToResume = 1;
     mPLCPrepared = false;
     mOPCInitialized = false;
     mLayersProduced = 0;
@@ -218,6 +240,7 @@ bool ScanStreamingManager::startTestProcess(float testLayerThickness, size_t tes
     mProcessMode = ProcessMode::Test;  // TEST MODE
     mProducerFinished = false;
     mLayerRequested = false;
+    mIsRunning = true;
     
     {
         std::lock_guard<std::mutex> lk(mMutex);
@@ -290,17 +313,48 @@ bool ScanStreamingManager::startTestProcess(float testLayerThickness, size_t tes
     return true;
 }
 
-void ScanStreamingManager::stopProcess() {
-    qDebug() << "ScanStreamingManager::stopProcess() - Initiating graceful shutdown";
-    
-    mStopRequested = true;
-    
-    // Wake all waiting threads to allow them to check mStopRequested
+void ScanStreamingManager::notifyAllWaiters() {
     mCvProducerNotFull.notify_all();
     mCvConsumerNotEmpty.notify_all();
     mCvPLCNotified.notify_all();
     mCvOPCReady.notify_all();
     mCvLayerRequested.notify_all();
+    mCvResume.notify_all();
+}
+
+void ScanStreamingManager::requestPause() {
+    if (!mIsRunning.load() || mStopRequested.load()) {
+        return;
+    }
+    mPauseRequested.store(true);
+    emit statusMessage("Pause requested: machine will finish the active layer and hold before the next layer.");
+}
+
+bool ScanStreamingManager::resumeProcess() {
+    if (!mIsRunning.load() || mStopRequested.load()) {
+        return false;
+    }
+    {
+        std::lock_guard<std::mutex> lk(mMutex);
+        mPauseRequested.store(false);
+        mPaused.store(false);
+    }
+    mCvResume.notify_all();
+    return true;
+}
+
+void ScanStreamingManager::stopProcess() {
+    qDebug() << "ScanStreamingManager::stopProcess() - Initiating graceful shutdown";
+    
+    {
+        std::lock_guard<std::mutex> lk(mMutex);
+        mStopRequested = true;
+        mPauseRequested = false;
+        mPaused = false;
+    }
+    
+    // Wake all waiting threads to allow them to check mStopRequested
+    notifyAllWaiters();
 
     // ========== FIX: Join test producer thread (was detached, caused crash) ==========
     if (mTestProducerThread.joinable()) {
@@ -322,6 +376,7 @@ void ScanStreamingManager::stopProcess() {
         qDebug() << "Consumer thread finished";
     }
 
+    mIsRunning = false;
     emit statusMessage("- Streaming process stopped (all threads shut down gracefully)");
 }
 
@@ -329,15 +384,16 @@ void ScanStreamingManager::stopProcess() {
 void ScanStreamingManager::emergencyStop() {
     qDebug() << "ScanStreamingManager::emergencyStop() - EMERGENCY STOP ACTIVATED";
     
-    mEmergencyStopFlag = true;
-    mStopRequested = true;
+    {
+        std::lock_guard<std::mutex> lk(mMutex);
+        mEmergencyStopFlag = true;
+        mStopRequested = true;
+        mPauseRequested = false;
+        mPaused = false;
+    }
     
-    // Wake all waiting threads
-    mCvProducerNotFull.notify_all();
-    mCvConsumerNotEmpty.notify_all();
-    mCvPLCNotified.notify_all();
-    mCvOPCReady.notify_all();
-    mCvLayerRequested.notify_all();
+    // Wake all waiting threads immediately (including sleep/pause waits)
+    notifyAllWaiters();
 
     // ========== FIX: Join test producer thread (was detached, caused crash) ==========
     if (mTestProducerThread.joinable()) {
@@ -346,7 +402,7 @@ void ScanStreamingManager::emergencyStop() {
         qDebug() << "Test producer thread finished";
     }
 
-    // Wait for threads to finish (gracefully, no timeout in C++17)
+    // Wait for threads to finish (waitForListCompletion aborts within ~10ms on mStopRequested)
     if (mProducerThread.joinable()) {
         mProducerThread.join();
     }
@@ -355,6 +411,7 @@ void ScanStreamingManager::emergencyStop() {
         mConsumerThread.join();
     }
 
+    mIsRunning = false;
     emit statusMessage("- EMERGENCY STOP: Laser disabled, all operations halted");
 }
 
@@ -407,8 +464,11 @@ void ScanStreamingManager::notifyLayerExecutionComplete(uint32_t layerNumber) {
 
 // ========== Notify PLC Prepared (called from ProcessController / OPC worker) ==========
 void ScanStreamingManager::notifyPLCPrepared() {
-    mPLCPrepared = true;
-    mCvPLCNotified.notify_one();
+    {
+        std::lock_guard<std::mutex> lk(mMutex);
+        mPLCPrepared = true;
+    }
+    mCvPLCNotified.notify_all();
 }
 
 // ============================================================================
@@ -448,6 +508,8 @@ void ScanStreamingManager::consumerThreadFunc() {
                 ss << "- CRITICAL: Failed to parse buildStyles from: " << configPath;
                 emit error(QString::fromStdString(ss.str()));
                 mStopRequested = true;
+                mIsRunning = false;
+                notifyAllWaiters();
                 return;
             }
 
@@ -468,27 +530,26 @@ void ScanStreamingManager::consumerThreadFunc() {
         // PHASE 2: Scanner Initialization with Comprehensive Checks
         // ============================================================================
         
-        // Initialize scanner with production config
+        // Initialize scanner with production config (scanner.initialize() manages RTC5DLLManager refcount)
         try {
-            // Pre-check: Ensure RTC5 DLL can be acquired safely
-            if (!RTC5DLLManager::instance().acquireDLL()) {
-                emit error("CRITICAL: Failed to acquire RTC5 DLL in consumer thread");
-                mStopRequested = true;
-                return;
-            }
-            
             if (!scanner.initialize(mScannerConfig)) {
                 emit error("CRITICAL: Scanner initialization failed in consumer thread");
                 mStopRequested = true;
+                mIsRunning = false;
+                notifyAllWaiters();
                 return;
             }
         } catch (const std::exception& e) {
             qDebug() << "Exception during scanner initialization:" << QString::fromStdString(e.what());
             mStopRequested = true;
+            mIsRunning = false;
+            notifyAllWaiters();
             return;
         } catch (...) {
             qDebug() << "Unknown exception during scanner initialization";
             mStopRequested = true;
+            mIsRunning = false;
+            notifyAllWaiters();
             return;
         }
         
@@ -499,6 +560,8 @@ void ScanStreamingManager::consumerThreadFunc() {
                << "  This indicates an internal consistency error in the Scanner class";
             emit error(QString::fromStdString(ss.str()));
             mStopRequested = true;
+            mIsRunning = false;
+            notifyAllWaiters();
             return;
         }
         
@@ -512,6 +575,8 @@ void ScanStreamingManager::consumerThreadFunc() {
         if (mProcessMode == ProcessMode::Production && !mOPCManager) {
             emit error("ERROR: OPC Manager not initialized. Call setOPCManager() first or ensure SLMWorkerManager is active.");
             mStopRequested = true;
+            mIsRunning = false;
+            notifyAllWaiters();
             return;
         }
         
@@ -567,10 +632,18 @@ void ScanStreamingManager::consumerThreadFunc() {
             layerNumber = block->layerNumber;
             mCurrentLayerNumber = layerNumber;
 
+            // Emit live per-layer geometry telemetry (Layer #, Total, Height mm, Thickness mm) to GUI
+            emit layerInfoUpdated(
+                static_cast<uint32_t>(layerNumber),
+                static_cast<uint32_t>(mTotalLayers.load()),
+                block->layerHeight,
+                block->layerThickness
+            );
+
             // ========== INDUSTRIAL PRACTICE: OPC LAYER SYNCHRONIZATION ==========
             // LAYER EXECUTION SEQUENCE:
-            // 1. OPC calls writeLayerParameters(layerNumber, deltaValue, deltaValue)
-            //    - deltaValue = layerThickness in microns
+            // 1. OPC calls writeLayerParameters(remainingStacks, layerThicknessUm, layerThicknessUm)
+            //    - layerThicknessUm = dynamic layerThickness from *.marc file (mm -> microns)
             //    - Initiates recoater, platform, laser timing in PLC
             // 2. OPC signals "layer prepared" when recoater finishes
             // 3. Consumer executes scan vectors
@@ -578,24 +651,45 @@ void ScanStreamingManager::consumerThreadFunc() {
             // 5. Repeat for next layer
             
             if (mProcessMode == ProcessMode::Production) {
-                // ========== PRODUCTION MODE: Wait for OPC to prepare layer ==========`"
-                std::unique_lock<std::mutex> lk(mMutex);
-                
+                // ========== PRODUCTION MODE: Request & Wait for OPC to prepare layer ==========
+                // Clear mPLCPrepared BEFORE triggering the PLC, and release mMutex during
+                // blocking OPC writes so notifyPLCPrepared() / pause / stop never contend or lose a wakeup.
+                {
+                    std::lock_guard<std::mutex> lk(mMutex);
+                    mPLCPrepared = false;
+                }
+
+                // Dynamic layer thickness comes EXCLUSIVELY from the *.marc build file (never GUI Powder Fill values)
+                int layerThicknessMicrons = (block->layerThickness > 0.001f)
+                    ? static_cast<int>(std::lround(block->layerThickness * 1000.0f))
+                    : 0;
+                if (layerThicknessMicrons <= 0) {
+                    layerThicknessMicrons = 50; // Safety guard against 0-micron stall on malformed MARC
+                    emit statusMessage(QString("WARNING: Layer %1 has no valid .marc thickness; using safety fallback 50 um")
+                        .arg(layerNumber));
+                }
+                const int deltaSourceVal = layerThicknessMicrons;
+                const int deltaSinkVal = layerThicknessMicrons;
+
+                const size_t totalNow = mTotalLayers.load();
+                const size_t consumedNow = mLayersConsumed.load();
+                const int remainingStacks = (totalNow > consumedNow)
+                    ? static_cast<int>(totalNow - consumedNow)
+                    : 1;
+
                 ss.str("");
-                ss << "Layer " << layerNumber << ": Requesting OPC layer preparation...";
+                ss << "Layer " << layerNumber << ": Requesting OPC layer preparation (remainingStacks="
+                   << remainingStacks << ", Z=" << block->layerHeight << " mm, MARC thickness="
+                   << layerThicknessMicrons << " um)...";
                 emit statusMessage(QString::fromStdString(ss.str()));
 
-                // Tell OPC to prepare this layer
+                // Tell OPC to prepare this layer (mMutex NOT held during network I/O)
                 if (mOPCManager && mOPCManager->isInitialized()) {
-                    float layerThickness = block->layerThickness;
-                    int deltaValue = static_cast<int>(layerThickness * 1000.0f);  // mm to microns
-                    
-                    // Call OPC to initiate recoater, platform, and timing sequence
                     try {
                         if (!mOPCManager->writeLayerParameters(
-                            static_cast<int>(1),//(layerNumber),// one layer at a time!
-                            deltaValue,
-                            deltaValue))
+                            remainingStacks,
+                            deltaSourceVal,
+                            deltaSinkVal))
                         {
                             ss.str("");
                             ss << "Layer " << layerNumber << ": OPC layer setup failed, continuing anyway";
@@ -607,22 +701,23 @@ void ScanStreamingManager::consumerThreadFunc() {
                         emit error(QString::fromStdString(ss.str()));
                     }
                 }
-                
+
                 // Now wait for OPC to signal "layer prepared"
                 ss.str("");
                 ss << "Layer " << layerNumber << ": Waiting for recoater/platform to prepare...";
                 emit statusMessage(QString::fromStdString(ss.str()));
 
-                // Block consumer until OPC says "layer prepared"
+                std::unique_lock<std::mutex> lk(mMutex);
                 mCvPLCNotified.wait(lk, [this] {
                     return mStopRequested || mPLCPrepared.load();
                 });
-                
+
                 if (mStopRequested) break;  // Exit if stop requested while waiting
 
                 // Reset PLC flag for next layer
                 mPLCPrepared = false;
-                
+                lk.unlock();
+
                 ss.str("");
                 ss << "Layer " << layerNumber << ": - Recoater/platform ready, starting laser scan...";
                 emit statusMessage(QString::fromStdString(ss.str()));
@@ -710,12 +805,14 @@ void ScanStreamingManager::consumerThreadFunc() {
                             break;
                         }
                         
-                        // Wait for batch to complete
-                        if (!scanner.waitForListCompletion(100000)) {  // 100s timeout per batch
-                            ss.str("");
-                            ss << "Batch execution timeout at command index " << i;
-                            emit error(QString::fromStdString(ss.str()));
-                            executionError = true;
+                        // Wait for batch to complete (abortable on Stop / Emergency Stop)
+                        if (!scanner.waitForListCompletion(100000, &mStopRequested)) {  // 100s timeout per batch
+                            if (!mStopRequested.load()) {
+                                ss.str("");
+                                ss << "Batch execution timeout at command index " << i;
+                                emit error(QString::fromStdString(ss.str()));
+                                executionError = true;
+                            }
                             break;
                         }
                         
@@ -757,12 +854,12 @@ void ScanStreamingManager::consumerThreadFunc() {
                             break;
                         }
 
-                        ss.str("");
+                        /*ss.str("");
                         ss << "  - Applied buildStyle " << currentSegment->buildStyleId
                            << " (power=" << currentSegment->laserPower << "W"
                            << ", markSpeed=" << currentSegment->laserSpeed << "mm/s"
                            << ", jumpSpeed=" << currentSegment->jumpSpeed << "mm/s)";
-                        emit statusMessage(QString::fromStdString(ss.str()));
+                        emit statusMessage(QString::fromStdString(ss.str()));*/
                     } catch (const std::exception& e) {
                         ss.str("");
                         ss << "Exception applying segment parameters: " << e.what();
@@ -816,8 +913,16 @@ void ScanStreamingManager::consumerThreadFunc() {
             emit statusMessage(QString::fromStdString(ss.str()));
 
             // ====== SMALL DELAY BEFORE EXECUTING LIST (RTC5 SYNCHRONIZATION) ======
-            // Added delay to ensure RTC5 DSP is ready for command execution
-            std::this_thread::sleep_for(std::chrono::milliseconds(2000));
+            // Preserves 2000ms RTC5 DSP sync delay in normal operation, but wakes immediately on Stop/E-Stop
+            {
+                std::unique_lock<std::mutex> lk(mMutex);
+                mCvResume.wait_for(lk, std::chrono::milliseconds(2000), [this] {
+                    return mStopRequested.load() || mEmergencyStopFlag.load();
+                });
+            }
+            if (mStopRequested.load() || mEmergencyStopFlag.load()) {
+                break;
+            }
 
             // ====== EXECUTE THE ACCUMULATED COMMAND LIST ON RTC5 ======
             if (!scanner.executeList()) {
@@ -831,13 +936,15 @@ void ScanStreamingManager::consumerThreadFunc() {
             // ====== WAIT FOR SCANNER TO FINISH EXECUTING THIS LIST ======
             const int SCANNER_TIMEOUT_MS = 100000;  // 100 second timeout
             try {
-                if (!scanner.waitForListCompletion(SCANNER_TIMEOUT_MS)) {
-                    ss.str("");
-                    ss << "Scanner list did not complete within timeout (" << SCANNER_TIMEOUT_MS << "ms)"
-                       << " for layer " << layerNumber
-                       << "\n  The scanner may be stuck or hardware may be offline";
-                    emit error(QString::fromStdString(ss.str()));
-                    mStopRequested = true;
+                if (!scanner.waitForListCompletion(SCANNER_TIMEOUT_MS, &mStopRequested)) {
+                    if (!mStopRequested.load()) {
+                        ss.str("");
+                        ss << "Scanner list did not complete within timeout (" << SCANNER_TIMEOUT_MS << "ms)"
+                           << " for layer " << layerNumber
+                           << "\n  The scanner may be stuck or hardware may be offline";
+                        emit error(QString::fromStdString(ss.str()));
+                        mStopRequested = true;
+                    }
                     break;
                 }
             } catch (const std::exception& e) {
@@ -861,6 +968,7 @@ void ScanStreamingManager::consumerThreadFunc() {
 
             // ====== LAYER EXECUTION COMPLETE ======
             ++mLayersConsumed;
+            mNextLayerToResume.store(static_cast<uint32_t>(layerNumber + 1));
             emit layerExecuted(static_cast<uint32_t>(layerNumber));
             emit progress(static_cast<int>(mLayersConsumed.load()), 
                          static_cast<int>(mTotalLayers.load()));
@@ -868,6 +976,44 @@ void ScanStreamingManager::consumerThreadFunc() {
             // ========== BIDIRECTIONAL OPC SYNCHRONIZATION: NOTIFY LAYER COMPLETE ========= =
             if (mProcessMode == ProcessMode::Production) {
                 notifyLayerExecutionComplete(static_cast<uint32_t>(layerNumber));
+            }
+
+            // ========== LAYER-BOUNDARY PAUSE SUPPORT ==========
+            // If user requested Pause while this layer was running, park safely here AFTER
+            // the layer finished, laser is OFF, and PLC Layer_Ready latch is cleared.
+            const size_t totalLayersNow = mTotalLayers.load();
+            const size_t consumedNow = mLayersConsumed.load();
+            const bool hasRemainingLayers = (totalLayersNow == 0)
+                ? !mProducerFinished.load()
+                : (consumedNow < totalLayersNow);
+
+            if (hasRemainingLayers && mPauseRequested.load() && !mStopRequested.load()) {
+                const uint32_t nextLayerNum = static_cast<uint32_t>(layerNumber + 1);
+                mNextLayerToResume.store(nextLayerNum);
+                mPaused.store(true);
+
+                ss.str("");
+                ss << "Paused cleanly after completing layer " << layerNumber
+                   << " (" << consumedNow << "/" << totalLayersNow
+                   << "). Next layer to start: " << nextLayerNum;
+                emit statusMessage(QString::fromStdString(ss.str()));
+                emit pausedAtLayer(static_cast<int>(nextLayerNum),
+                                   static_cast<int>(consumedNow),
+                                   static_cast<int>(totalLayersNow));
+
+                std::unique_lock<std::mutex> lk(mMutex);
+                mCvResume.wait(lk, [this] {
+                    return !mPauseRequested.load() || mStopRequested.load();
+                });
+                mPaused.store(false);
+
+                if (mStopRequested.load()) {
+                    break;
+                }
+
+                ss.str("");
+                ss << "Resuming process cleanly from layer " << nextLayerNum << "...";
+                emit statusMessage(QString::fromStdString(ss.str()));
             }
 
             // INDUSTRIAL REFINEMENT: Request the next layer only after the current one is fully processed.
@@ -885,11 +1031,13 @@ void ScanStreamingManager::consumerThreadFunc() {
         // ============================================================================
         try {
             // ========== EMERGENCY STOP: Disable laser immediately ==========
-            if (mEmergencyStopFlag.load()) {
+            if (mEmergencyStopFlag.load() || mStopRequested.load()) {
                 scanner.disableLaser();
-                ss.str("");
-                ss << "Emergency: Laser disabled";
-                emit statusMessage(QString::fromStdString(ss.str()));
+                if (mEmergencyStopFlag.load()) {
+                    ss.str("");
+                    ss << "Emergency: Laser disabled";
+                    emit statusMessage(QString::fromStdString(ss.str()));
+                }
             }
             
             scanner.shutdown();
@@ -900,26 +1048,24 @@ void ScanStreamingManager::consumerThreadFunc() {
             emit statusMessage(QString::fromStdString(ss.str()));
         }
 
-        // ========== SAFE SIGNAL EMISSION: Emit finished only after thread-local cleanup ==========
-        // By this point:
-        // - Scanner is shut down (local variable destructed)
-        // - Thread is about to exit naturally
-        // - All thread-local state is clean
-        // - finished() signal will be caught by GUI via Qt::QueuedConnection
-        //   (signal queued, not invoked immediately from thread context)
-        emit finished();
+        mIsRunning = false;
+        notifyAllWaiters();
+
+        // Only emit finished() on natural completion of all layers (not on user Stop / E-Stop)
+        if (!mStopRequested.load()) {
+            emit finished();
+        }
 
     } catch (const std::exception& e) {
-        // CRITICAL FIX: Catch exceptions in main thread function
-        // This prevents unhandled exceptions from terminating thread without cleanup
+        mIsRunning = false;
+        notifyAllWaiters();
         std::ostringstream ss;
         ss << "CRITICAL: Unhandled exception in consumer thread: " << e.what();
         emit error(QString::fromStdString(ss.str()));
-        emit finished();  // Still signal completion so GUI thread can clean up
     } catch (...) {
-        // Catch any exception that std::exception doesn't cover
+        mIsRunning = false;
+        notifyAllWaiters();
         emit error("CRITICAL: Unknown exception in consumer thread");
-        emit finished();  // Still signal completion
     }
 }
 
@@ -927,7 +1073,7 @@ void ScanStreamingManager::consumerThreadFunc() {
 // PRODUCER THREAD - Stream MARC file and convert layers with parameters
 // ============================================================================
 
-void ScanStreamingManager::producerThreadFunc(const std::wstring& marcPath) {
+void ScanStreamingManager::producerThreadFunc(const std::wstring& marcPath, size_t startLayerIndex) {
     try {
         marc::StreamingMarcReader reader(marcPath);
         mTotalLayers = reader.totalLayers();
@@ -943,6 +1089,18 @@ void ScanStreamingManager::producerThreadFunc(const std::wstring& marcPath) {
         std::ostringstream ss;
         ss << "Loading " << mTotalLayers << " layers from file (streaming mode)";
         emit statusMessage(QString::fromStdString(ss.str()));
+
+        // Skip already-completed layers when restarting from a saved layer index
+        if (startLayerIndex > 0 && startLayerIndex < mTotalLayers) {
+            ss.str("");
+            ss << "Advancing MARC stream to resume at layer index " << (startLayerIndex + 1) << "...";
+            emit statusMessage(QString::fromStdString(ss.str()));
+            for (size_t skip = 0; skip < startLayerIndex && reader.hasNextLayer() && !mStopRequested; ++skip) {
+                reader.readNextLayer();
+                ++mLayersProduced;
+                ++mLayersConsumed;
+            }
+        }
 
         while (reader.hasNextLayer() && !mStopRequested) {
             {

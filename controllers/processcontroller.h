@@ -62,6 +62,7 @@ public:
         Idle,
         Starting,
         Running,
+        Pausing,
         Paused,
         Stopping,
         EmergencyStopped
@@ -97,7 +98,10 @@ public:
     // State queries
     ProcessState state() const { return mState; }
     bool isRunning() const { return mState == Running; }
+    bool isPausing() const { return mState == Pausing; }
     bool isPaused() const { return mState == Paused; }
+    bool isActive() const { return mState == Starting || mState == Running || mState == Pausing || mState == Paused; }
+    int resumeLayerNumber() const { return mResumeLayerNumber; }
     
     // Timer configuration
     void setPollingInterval(int milliseconds);
@@ -106,6 +110,7 @@ public:
 signals:
     void processStarted();
     void processPaused();
+    void processPausedAtLayer(int nextLayerNumber, int completedLayers, int totalLayers);
     void processResumed();
     void processStopped();
     void emergencyStopActivated();
@@ -128,6 +133,9 @@ private slots:
     // Called when SLMWorkerManager indicates both OPC and Scanner ready
     void onSystemReady();
     
+    // Called when ScanStreamingManager parks cleanly at a layer boundary after Pause
+    void onScanPausedAtLayer(int nextLayerNumber, int completedLayers, int totalLayers);
+
     // Called when ScanStreamingManager finishes all layers
     void onScanProcessFinished();
     
@@ -147,7 +155,12 @@ private:
     
     // Process tracking
     bool mPreviousPowderSurfaceDone;
+    uint64_t mLastHandledSweepSequence = 0;
     int mCurrentLayerNumber;
+    int mResumeLayerNumber = 0;
+    int mCompletedLayers = 0;
+    int mTotalLayers = 0;
+    size_t mStartLayerIndex = 0;
     QString mMarcFilePath;  // NEW: stores MARC path during startProductionSLMProcess
     QString mConfigJsonPath;  // NEW: stores JSON config path during startProductionSLMProcess
     
@@ -157,7 +170,7 @@ private:
     
     // ========== INDUSTRIAL SLM HELPER METHODS ==========
     // Cleanup and shutdown OPC worker thread (called on any exit path)
-    void shutdownOPCWorker();
+    void shutdownOPCWorker(bool resumeLocalOPC = false);
 };
 
 #endif // PROCESSCONTROLLER_H

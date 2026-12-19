@@ -394,7 +394,10 @@ void Scanner::shutdown() {
 
         assertOwnerThread();
 
-        stopScanning();
+        // Always halt any active list execution and disable laser (even when executeList() was used directly)
+        stopScanningUnlocked();
+        disableLaser();
+        stop_execution();
         write_da_x(mConfig.analogOutChannel, mConfig.analogOutStandby);
         logMessage("Shutting down scanner");
 
@@ -408,13 +411,12 @@ void Scanner::shutdown() {
 }
 
 void Scanner::releaseResources() {
-    // ? CRITICAL: Called with mMutex already held
+    // CRITICAL: Called with mMutex already held
     // Do NOT try to acquire mMutex here (deadlock)
     assertOwnerThread();
 
     try {
-        free_rtc5_dll();
-        RTC5close();
+        // Delegate free_rtc5_dll() / RTC5close() exclusively to reference-counted RTC5DLLManager
         RTC5DLLManager::instance().releaseDLL();
     }
     catch (const std::exception& e) {
@@ -456,22 +458,26 @@ bool Scanner::startScanning() {
     }
 }
 
+bool Scanner::stopScanningUnlocked() {
+    assertOwnerThread();
+
+    if (!mIsScanning) return true;
+
+    disableLaser();
+    restart_list();
+    stop_execution();
+    reset_error(-1);
+    set_start_list(1);
+    mIsScanning = false;
+    mStartFlags = 1;
+    logMessage("Scanning stopped");
+    return true;
+}
+
 bool Scanner::stopScanning() {
     try {
         std::lock_guard<std::mutex> lock(mMutex);
-        assertOwnerThread();
-
-        if (!mIsScanning) return true;
-
-        disableLaser();
-        restart_list();
-        stop_execution();
-        reset_error(-1);
-        set_start_list(1);
-        mIsScanning = false;
-        mStartFlags = 1;
-        logMessage("Scanning stopped");
-        return true;
+        return stopScanningUnlocked();
     }
     catch (const std::exception& e) {
         logMessage(std::string("Exception in stopScanning: ") + e.what());
@@ -1168,14 +1174,21 @@ bool Scanner::prepareListForLayer() {
     set_start_list(1);
     return checkRTC5Error("set_start_list");
 }
-bool Scanner::waitForListCompletion(UINT timeoutMs) {
+bool Scanner::waitForListCompletion(UINT timeoutMs, const std::atomic<bool>* abortFlag) {
     //std::lock_guard<std::mutex> lock(mMutex);
     if (!mIsInitialized) return false;
 
-    UINT busy, pos;
+    UINT busy = 0, pos = 0;
     UINT elapsed = 0;
 
     do {
+        if (abortFlag && abortFlag->load()) {
+            disable_laser();
+            stop_execution();
+            logMessage("List execution aborted on stop/emergency signal");
+            return false;
+        }
+
         get_status(&busy, &pos);
         if (!busy) return true;
 

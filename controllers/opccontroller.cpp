@@ -1,4 +1,5 @@
 #include "opccontroller.h"
+#include "logformatter.h"
 #include <QTextEdit>
 #include <QMessageBox>
 #include <thread>
@@ -90,7 +91,7 @@ void OPCController::log(const QString& message)
 {
     try {
         if (mLogWidget) {
-            mLogWidget->append(message);
+            LogFormatter::append(mLogWidget, message);
         }
         emit statusMessage(message);
     } catch (const std::exception& e) {
@@ -309,6 +310,38 @@ bool OPCController::writeBottomLayerParameters(int layers, int deltaSource, int 
         return false;
     } catch (...) {
         log("ERROR: Unknown exception in writeBottomLayerParameters");
+        return false;
+    }
+}
+
+bool OPCController::writeStopProcess()
+{
+    try {
+        if (!isInitialized() || !mOPCServer) {
+            return false;
+        }
+        return mOPCServer->writeStopProcess();
+    } catch (const std::exception& e) {
+        log(QString("ERROR: Exception in writeStopProcess: %1").arg(e.what()));
+        return false;
+    } catch (...) {
+        log("ERROR: Unknown exception in writeStopProcess");
+        return false;
+    }
+}
+
+bool OPCController::writeReleaseDriveStops()
+{
+    try {
+        if (!isInitialized() || !mOPCServer) {
+            return false;
+        }
+        return mOPCServer->writeReleaseDriveStops();
+    } catch (const std::exception& e) {
+        log(QString("ERROR: Exception in writeReleaseDriveStops: %1").arg(e.what()));
+        return false;
+    } catch (...) {
+        log("ERROR: Unknown exception in writeReleaseDriveStops");
         return false;
     }
 }

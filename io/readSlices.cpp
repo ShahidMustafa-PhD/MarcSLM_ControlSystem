@@ -39,6 +39,37 @@ bool readSlices::open(const std::wstring& path) {
             Layer layer = readLayer(is);
             m_layers.emplace_back(std::move(layer));
         }
+
+        // Populate dynamic layerThickness (mm) consistently from consecutive layerHeight deltas
+        constexpr float kMinValidThicknessMm = 0.005f;
+        constexpr float kMaxValidThicknessMm = 0.500f;
+        float lastValid = 0.050f;
+        for (std::size_t i = 1; i < m_layers.size(); ++i) {
+            if (m_layers[i].layerThickness < kMinValidThicknessMm || m_layers[i].layerThickness > kMaxValidThicknessMm) {
+                const float dh = m_layers[i].layerHeight - m_layers[i - 1].layerHeight;
+                if (dh >= kMinValidThicknessMm && dh <= kMaxValidThicknessMm) {
+                    m_layers[i].layerThickness = dh;
+                    lastValid = dh;
+                } else {
+                    m_layers[i].layerThickness = lastValid;
+                }
+            } else {
+                lastValid = m_layers[i].layerThickness;
+            }
+        }
+        if (!m_layers.empty() &&
+            (m_layers[0].layerThickness < kMinValidThicknessMm || m_layers[0].layerThickness > kMaxValidThicknessMm)) {
+            if (m_layers.size() >= 2 &&
+                m_layers[1].layerThickness >= kMinValidThicknessMm &&
+                m_layers[1].layerThickness <= kMaxValidThicknessMm) {
+                m_layers[0].layerThickness = m_layers[1].layerThickness;
+            } else if (m_layers[0].layerHeight >= kMinValidThicknessMm &&
+                       m_layers[0].layerHeight <= kMaxValidThicknessMm) {
+                m_layers[0].layerThickness = m_layers[0].layerHeight;
+            } else {
+                m_layers[0].layerThickness = 0.050f;
+            }
+        }
     } catch (...) {
         return false;
     }

@@ -65,8 +65,61 @@ Layer StreamingMarcReader::readNextLayer() {
     if (!hasNextLayer()) {
         throw std::runtime_error("No more layers to read");
     }
+
+    Layer L;
+    if (m_bufferedLayer.has_value()) {
+        L = std::move(*m_bufferedLayer);
+        m_bufferedLayer.reset();
+    } else {
+        L = readLayer();
+    }
+
     ++m_currentLayerIndex;
-    return readLayer();
+
+    // Derive dynamic layerThickness (mm) strictly from the .marc file when not serialized in v1.
+    // For Layer 0, peek Layer 1 into the 1-layer lookahead buffer so Layer 0 gets the true .marc slice spacing
+    // (avoiding any initial base Z-offset like 0.30 mm and never depending on GUI Powder Fill spinboxes).
+    constexpr float kMinValidThicknessMm = 0.005f;
+    constexpr float kMaxValidThicknessMm = 0.500f;
+
+    if (L.layerThickness < kMinValidThicknessMm || L.layerThickness > kMaxValidThicknessMm) {
+        if (!m_hasPrevLayer) {
+            if (m_layersReadFromStream < m_header.totalLayers) {
+                m_bufferedLayer = readLayer();
+                const float dh = m_bufferedLayer->layerHeight - L.layerHeight;
+                if (dh >= kMinValidThicknessMm && dh <= kMaxValidThicknessMm) {
+                    L.layerThickness = dh;
+                    m_lastValidThickness = dh;
+                } else if (L.layerHeight >= kMinValidThicknessMm && L.layerHeight <= kMaxValidThicknessMm) {
+                    L.layerThickness = L.layerHeight;
+                    m_lastValidThickness = L.layerHeight;
+                } else {
+                    L.layerThickness = m_lastValidThickness;
+                }
+            } else {
+                if (L.layerHeight >= kMinValidThicknessMm && L.layerHeight <= kMaxValidThicknessMm) {
+                    L.layerThickness = L.layerHeight;
+                    m_lastValidThickness = L.layerHeight;
+                } else {
+                    L.layerThickness = m_lastValidThickness;
+                }
+            }
+        } else {
+            const float dh = L.layerHeight - m_prevLayerHeight;
+            if (dh >= kMinValidThicknessMm && dh <= kMaxValidThicknessMm) {
+                L.layerThickness = dh;
+                m_lastValidThickness = dh;
+            } else {
+                L.layerThickness = m_lastValidThickness;
+            }
+        }
+    } else {
+        m_lastValidThickness = L.layerThickness;
+    }
+
+    m_prevLayerHeight = L.layerHeight;
+    m_hasPrevLayer = true;
+    return L;
 }
 
 Layer StreamingMarcReader::readLayer() {
@@ -74,7 +127,12 @@ Layer StreamingMarcReader::readLayer() {
     try {
         readPod(L.layerNumber);
         readPod(L.layerHeight);
-        L.layerThickness = 0.0f; // not serialized
+
+        if (m_header.version >= 2) {
+            readPod(L.layerThickness);
+        } else {
+            L.layerThickness = 0.0f; // Derived from consecutive layerHeight in readNextLayer()
+        }
 
         // Hatches
         uint32_t hatchCount = 0;
@@ -103,10 +161,11 @@ Layer StreamingMarcReader::readLayer() {
         // No circles
         L.support_circles.clear();
 
+        ++m_layersReadFromStream;
         return L;
     } catch (const std::exception& e) {
         throw std::runtime_error(
-            std::string("Failed to read layer ") + std::to_string(m_currentLayerIndex) + 
+            std::string("Failed to read layer ") + std::to_string(m_layersReadFromStream) + 
             std::string(": ") + e.what()
         );
     }

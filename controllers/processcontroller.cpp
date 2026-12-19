@@ -1,4 +1,5 @@
 ﻿#include "processcontroller.h"
+#include "logformatter.h"
 #include "opccontroller.h"
 #include "scannercontroller.h"
 #include "scanstreamingmanager.h"
@@ -45,7 +46,7 @@ ProcessController::~ProcessController() {
 
 void ProcessController::log(const QString& message) {
     if (mLogWidget) {
-        mLogWidget->append(message);
+        LogFormatter::append(mLogWidget, message);
     }
     emit statusMessage(message);
 }
@@ -81,81 +82,204 @@ void ProcessController::startProcess() {
     mTimer.start();
     mCurrentLayerNumber = 0;
     mPreviousPowderSurfaceDone = false;
+    mLastHandledSweepSequence = mOPCController ? mOPCController->currentData().completedSweepSequence : 0;
     
     emit processStarted();
 }
 
 void ProcessController::pauseProcess() {
+    if (mState == Pausing) {
+        log("- Pause already requested; waiting for active layer to complete");
+        return;
+    }
+    if (mState == Paused) {
+        log("- Process is already paused");
+        return;
+    }
     if (mState != Running) {
         log("- Process is not running");
         return;
     }
-    
-    log("- Process paused");
-    setState(Paused);
-    mTimer.stop();
-    
+
+    if (mScanManager && mScanManager->isRunning()) {
+        log("- Pause requested: completing current layer before pausing...");
+        setState(Pausing);
+        mScanManager->requestPause();
+    } else {
+        log("- Process paused");
+        setState(Paused);
+        mTimer.stop();
+        emit processPaused();
+    }
+}
+
+void ProcessController::onScanPausedAtLayer(int nextLayerNumber, int completedLayers, int totalLayers) {
+    mResumeLayerNumber = nextLayerNumber;
+    mCompletedLayers = completedLayers;
+    mTotalLayers = totalLayers;
+
+    if (mState == Pausing || mState == Running) {
+        setState(Paused);
+    }
+
+    log(QString("- Process paused cleanly after layer %1/%2. Next layer to execute: %3")
+        .arg(completedLayers).arg(totalLayers).arg(nextLayerNumber));
+
     emit processPaused();
+    emit processPausedAtLayer(nextLayerNumber, completedLayers, totalLayers);
 }
 
 void ProcessController::resumeProcess() {
     if (mState != Paused) {
-        log("- Process is not paused");
+        log("- Process is not paused (cannot resume)");
         return;
     }
-    
+
+    // Ensure background OPC telemetry polling is active
+    if (mSLMWorkerManager) {
+        OPCServerManagerUA* workerOPC = mSLMWorkerManager->getOPCManager();
+        if (workerOPC && workerOPC->isInitialized() && !workerOPC->isPolling()) {
+            workerOPC->startPolling(250);
+        }
+    } else if (mOPCController && mOPCController->isInitialized()) {
+        mOPCController->startPolling(250);
+    }
+
+    if (mScanManager && mScanManager->isRunning()) {
+        const int nextLayer = (mResumeLayerNumber > 0)
+            ? mResumeLayerNumber
+            : static_cast<int>(mScanManager->nextLayerToResume());
+        log(QString("- Resuming process cleanly from layer %1...").arg(nextLayer));
+        setState(Running);
+        mScanManager->resumeProcess();
+        emit processResumed();
+        return;
+    }
+
+    // Fallback cold-resume if streaming threads had exited while MARC/JSON paths & layer index are known
+    if (!mMarcFilePath.isEmpty() && !mConfigJsonPath.isEmpty() && mResumeLayerNumber > 1) {
+        mStartLayerIndex = static_cast<size_t>(mResumeLayerNumber - 1);
+        log(QString("- Restarting production stream from saved layer %1...").arg(mResumeLayerNumber));
+        setState(Idle);
+        startProductionSLMProcess(mMarcFilePath, mConfigJsonPath);
+        emit processResumed();
+        return;
+    }
+
     log("- Process resumed");
     setState(Running);
     mTimer.start();
-    
     emit processResumed();
 }
 
 void ProcessController::stopProcess() {
-    if (mState == Idle) {
-        log("- Process already stopped");
+    const bool hasActiveResources =
+        (mState != Idle) ||
+        (mScanManager && mScanManager->isRunning()) ||
+        (mSLMWorkerManager != nullptr) ||
+        (mOPCController && mOPCController->isInitialized()) ||
+        (mScannerController && mScannerController->isInitialized());
+
+    if (!hasActiveResources) {
+        log("- Process already stopped and all resources released");
         return;
     }
-    
-    log("- Process stopped");
-    setState(Idle);
-    mTimer.stop();
 
-    // ========== CRITICAL FIX: Check mScanManager exists ==========
-    // Stop streaming manager if running
-    if (mScanManager) {
-        mScanManager->stopProcess();
+    log("- Stopping process and releasing all acquired hardware/thread resources...");
+    mTimer.stop();
+    if (mState != Idle && mState != EmergencyStopped) {
+        setState(Stopping);
     }
 
-    // ========== CRITICAL FIX: Check mSLMWorkerManager exists ==========
-    // Cleanup OPC worker threads
-    shutdownOPCWorker();
+    // 1. Stop and join producer/consumer streaming threads FIRST (releases RTC5 scanner in consumer thread)
+    if (mScanManager) {
+        mScanManager->stopProcess();
+        mScanManager->setOPCManager(nullptr);
+    }
 
+    // 2. Return PLC MakeSurface state machine cleanly to Idle (State 0) before closing OPC sessions
+    if (mSLMWorkerManager) {
+        OPCServerManagerUA* workerOPC = mSLMWorkerManager->getOPCManager();
+        if (workerOPC && workerOPC->isInitialized()) {
+            workerOPC->writeStopProcess();
+        }
+    }
+    if (mOPCController && mOPCController->isInitialized()) {
+        mOPCController->writeStopProcess();
+    }
+
+    // 3. Stop and join production OPC worker thread (do NOT restart local OPC polling)
+    shutdownOPCWorker(false);
+
+    // 4. Stop and disconnect manual/GUI OPCController connection & polling thread
+    if (mOPCController && mOPCController->isInitialized()) {
+        mOPCController->stop();
+    }
+
+    // 5. Shut down standalone diagnostic ScannerController if initialized
+    if (mScannerController && mScannerController->isInitialized()) {
+        mScannerController->shutdown();
+    }
+
+    mPreviousPowderSurfaceDone = false;
+    mLastHandledSweepSequence = 0;
+    mCurrentLayerNumber = 0;
+    mResumeLayerNumber = 0;
+    mCompletedLayers = 0;
+    mTotalLayers = 0;
+    mStartLayerIndex = 0;
+
+    setState(Idle);
+    log("- All threads terminated and OPC/Scanner resources released cleanly");
     emit processStopped();
 }
 
 void ProcessController::emergencyStop() {
     log("-- EMERGENCY STOP ACTIVATED!");
-    setState(EmergencyStopped);
     mTimer.stop();
+    setState(EmergencyStopped);
 
-    // Send emergency stop to PLC (if initialized)
+    // 1. Immediately send Emergency Stop to PLC on ALL active OPC connections (production worker & manual)
+    if (mSLMWorkerManager) {
+        OPCServerManagerUA* workerOPC = mSLMWorkerManager->getOPCManager();
+        if (workerOPC && workerOPC->isInitialized()) {
+            workerOPC->writeEmergencyStop();
+        }
+    }
     if (mOPCController && mOPCController->isInitialized()) {
         mOPCController->writeEmergencyStop();
     }
 
-    // ========== CRITICAL FIX: Check mScanManager exists ==========
-    // Emergency stop streaming manager
+    // 2. Immediately abort laser list execution, disable laser, shut down RTC5, and join streaming threads
     if (mScanManager) {
         mScanManager->emergencyStop();
+        mScanManager->setOPCManager(nullptr);
     }
 
-    // ========== CRITICAL FIX: Check mSLMWorkerManager exists ==========
-    // Cleanup OPC worker threads immediately
+    // 3. Gracefully terminate OPC worker thread and close its OPC UA session
     if (mSLMWorkerManager) {
         mSLMWorkerManager->emergencyStop();
     }
 
+    // 4. Stop and disconnect manual OPCController polling & session
+    if (mOPCController) {
+        mOPCController->stop();
+    }
+
+    // 5. Shut down standalone ScannerController if initialized
+    if (mScannerController && mScannerController->isInitialized()) {
+        mScannerController->shutdown();
+    }
+
+    mPreviousPowderSurfaceDone = false;
+    mLastHandledSweepSequence = 0;
+    mCurrentLayerNumber = 0;
+    mResumeLayerNumber = 0;
+    mCompletedLayers = 0;
+    mTotalLayers = 0;
+    mStartLayerIndex = 0;
+
+    log("-- Emergency Stop complete: laser OFF, PLC stopped, all threads & OPC/Scanner resources released");
     emit emergencyStopActivated();
 }
 
@@ -170,8 +294,16 @@ void ProcessController::startProductionSLMProcess(const QString& marcFilePath, c
     // This prevents nullptr dereferences when signals are processed asynchronously.
     //
     
-    if (mState == Running) {
+    if (mState == Starting || mState == Running || mState == Pausing) {
         log("- Process already running");
+        return;
+    }
+    if (mState == Paused) {
+        log("- Process is currently paused. Use 'Run -> Resume Process' to continue or 'Run -> Stop' to reset.");
+        return;
+    }
+    if (mState == Stopping) {
+        log("- Process is currently stopping; please wait.");
         return;
     }
 
@@ -216,6 +348,14 @@ void ProcessController::startProductionSLMProcess(const QString& marcFilePath, c
     //
     mMarcFilePath = marcFilePath;
     mConfigJsonPath = configJsonPath;
+    mPreviousPowderSurfaceDone = false;
+    mLastHandledSweepSequence = 0;
+    mCurrentLayerNumber = static_cast<int>(mStartLayerIndex);
+    if (mStartLayerIndex == 0) {
+        mResumeLayerNumber = 0;
+        mCompletedLayers = 0;
+        mTotalLayers = 0;
+    }
 
     // ========== STEP 1: Create SLMWorkerManager if not exists =========
     //
@@ -255,21 +395,18 @@ void ProcessController::startProductionSLMProcess(const QString& marcFilePath, c
     if (mScanManager) {
         // Cleanup old connections
         disconnect(mScanManager, &ScanStreamingManager::finished, this, nullptr);
+        disconnect(mScanManager, &ScanStreamingManager::pausedAtLayer, this, nullptr);
+        disconnect(mScanManager, &ScanStreamingManager::layerExecuted, this, nullptr);
         disconnect(mScanManager, QOverload<const QString&>::of(&ScanStreamingManager::error), this, nullptr);
 
-        // ========== FINISHED SIGNAL ==========
-        //
-        // Emitted when Consumer thread finishes the last layer.
-        // ProcessController catches this and calls shutdownOPCWorker().
-        //
         connect(mScanManager, &ScanStreamingManager::finished,
                 this, &ProcessController::onScanProcessFinished, Qt::QueuedConnection);
-
-        // ========== ERROR SIGNAL ==========
-        //
-        // Emitted if Producer or Consumer thread encounters error.
-        // ProcessController catches this and initiates cleanup.
-        //
+        connect(mScanManager, &ScanStreamingManager::pausedAtLayer,
+                this, &ProcessController::onScanPausedAtLayer, Qt::QueuedConnection);
+        connect(mScanManager, &ScanStreamingManager::layerExecuted,
+                this, [this](uint32_t layerNum) {
+                    mCurrentLayerNumber = static_cast<int>(layerNum);
+                }, Qt::QueuedConnection);
         connect(mScanManager, &ScanStreamingManager::error,
                 this, &ProcessController::onScanProcessError, Qt::QueuedConnection);
     }
@@ -384,12 +521,22 @@ void ProcessController::onSystemReady() {
         mOPCController->stopPolling();
     }
 
-    // Wire production worker OPC telemetry -> ProcessController -> MainWindow (thread-safe queued)
+    // Wire production worker OPC telemetry & logs -> ProcessController -> MainWindow (thread-safe queued)
     disconnect(opcManager, &OPCServerManagerUA::dataUpdated, this, nullptr);
+    disconnect(opcManager, &OPCServerManagerUA::logMessage, this, nullptr);
+    disconnect(opcManager, &OPCServerManagerUA::connectionLost, this, nullptr);
     connect(opcManager, &OPCServerManagerUA::dataUpdated,
             this, &ProcessController::onWorkerOPCDataUpdated, Qt::QueuedConnection);
+    connect(opcManager, &OPCServerManagerUA::logMessage,
+            this, [this](const QString& msg) {
+                log("[OPC Worker] " + msg);
+            }, Qt::QueuedConnection);
+    connect(opcManager, &OPCServerManagerUA::connectionLost,
+            this, [this]() {
+                log("-- WARNING: Production OPC UA worker connection lost!");
+            }, Qt::QueuedConnection);
     opcManager->startPolling(250);
-    log("[STEP 2] - Production OPC background polling started (250ms interval)");
+    log("[STEP 2] - Production OPC background polling & log forwarding started (250ms interval)");
     log("");
 
     // ========== START PRODUCER/CONSUMER STREAMING ==========
@@ -421,7 +568,10 @@ void ProcessController::onSystemReady() {
         return;
     }
 
-    if (mScanManager->startProcess(marcPath, configPath)) {
+    const size_t launchLayerIdx = mStartLayerIndex;
+    mStartLayerIndex = 0;
+
+    if (mScanManager->startProcess(marcPath, configPath, launchLayerIdx)) {
         setState(Running);
         
         // Telemetry & layer-ready polling runs in opcManager's background thread (250ms),
@@ -465,32 +615,39 @@ void ProcessController::onSystemReady() {
 // • We need to clean up OPC worker
 //
 void ProcessController::onScanProcessFinished() {
-    // ========== PRODUCTION COMPLETE - INITIATE CLEANUP ==========
-    //
-    // All layers completed successfully.
-    // Now we need to shut down the OPC worker thread gracefully.
-    //
-
-    if (mState != Running) {
+    if (mState != Running && mState != Pausing) {
         return;  // Ignore if not running
     }
+
+    mTimer.stop();
 
     log("");
     log("========================================================================");
     log("PRODUCTION SLM PROCESS COMPLETED");
     log("========================================================================");
     log("[CLEANUP] All layers processed successfully");
+
+    // Join finished streaming threads before tearing down OPC worker
+    if (mScanManager) {
+        mScanManager->stopProcess();
+        mScanManager->setOPCManager(nullptr);
+    }
+
+    // Return PLC MakeSurface state cleanly to Idle (0)
+    if (mSLMWorkerManager) {
+        OPCServerManagerUA* workerOPC = mSLMWorkerManager->getOPCManager();
+        if (workerOPC && workerOPC->isInitialized()) {
+            workerOPC->writeStopProcess();
+        }
+    }
+
     log("[CLEANUP] Shutting down OPC worker thread...");
-
     setState(Idle);
+    mPreviousPowderSurfaceDone = false;
+    mResumeLayerNumber = 0;
+    mStartLayerIndex = 0;
 
-    // ========== SHUTDOWN OPC WORKER ==========
-    //
-    // Calls SLMWorkerManager::stopWorkers().
-    // This signals OPC worker thread to exit and waits for completion.
-    // All COM connections are properly cleaned up.
-    //
-    shutdownOPCWorker();
+    shutdownOPCWorker(true);
 
     log("[CLEANUP] - OPC worker thread shut down");
     log("[CLEANUP] - All threads terminated");
@@ -521,26 +678,26 @@ void ProcessController::onScanProcessError(const QString& message) {
     log("-- ERROR: " + message);
     log("[CLEANUP] Initiating error recovery...");
 
+    mTimer.stop();
     setState(Idle);
 
-    // ========== CRITICAL FIX: VALIDATE mScanManager BEFORE USE ==========
-    //
-    // If streaming manager was never created, skip this step.
-    // This prevents nullptr dereference in error handler.
-    //
     if (mScanManager) {
         mScanManager->stopProcess();
+        mScanManager->setOPCManager(nullptr);
         log("[CLEANUP] - Stopped Producer/Consumer threads");
     } else {
         log("[CLEANUP] - ScanStreamingManager not active (already stopped)");
     }
 
-    // ========== CRITICAL FIX: VALIDATE mSLMWorkerManager BEFORE USE ==========
-    //
-    // If worker manager was never created, skip shutdown.
-    // This prevents nullptr dereference or use-after-free.
-    //
-    shutdownOPCWorker();
+    if (mSLMWorkerManager) {
+        OPCServerManagerUA* workerOPC = mSLMWorkerManager->getOPCManager();
+        if (workerOPC && workerOPC->isInitialized()) {
+            workerOPC->writeStopProcess();
+        }
+    }
+
+    shutdownOPCWorker(true);
+    mPreviousPowderSurfaceDone = false;
     log("[CLEANUP] - Stopped OPC worker thread");
 
     log("[CLEANUP] - Error recovery complete");
@@ -549,27 +706,8 @@ void ProcessController::onScanProcessError(const QString& message) {
     emit error(message);
 }
 
-// ========== Helper: Shutdown OPC worker thread ==========
-//
-// Centralized cleanup method called from all exit paths.
-// Ensures that OPC worker is always properly shut down.
-//
-void ProcessController::shutdownOPCWorker() {
-    // ========== CENTRALIZED OPC CLEANUP ==========
-    //
-    // Called from:
-    // • onScanProcessFinished() - normal completion
-    // • onScanProcessError() - any error
-    // • stopProcess() - user stops process
-    // • emergencyStop() - emergency button
-    //
-    // This ensures OPC worker is cleaned up consistently.
-    //
-    // CRITICAL FIX: Check if mSLMWorkerManager exists before using it.
-    //
-
+void ProcessController::shutdownOPCWorker(bool resumeLocalOPC) {
     if (!mSLMWorkerManager) {
-        // Worker manager was never created or already destroyed
         return;
     }
 
@@ -577,32 +715,34 @@ void ProcessController::shutdownOPCWorker() {
     mSLMWorkerManager->stopWorkers();
     qDebug() << "ProcessController::shutdownOPCWorker() - OPC shutdown complete";
 
-    // Resume local OPCController background polling if it is still connected
-    if (mOPCController && mOPCController->isInitialized()) {
+    // Only resume local OPCController background polling when requested (not on full Stop/E-Stop/Exit)
+    if (resumeLocalOPC && mOPCController && mOPCController->isInitialized()) {
         mOPCController->startPolling(250);
     }
 }
 
 // ========== LEGACY: TEST PROCESS MODE (NO OPC) ==========
 void ProcessController::startTestSLMProcess(float layerThickness, size_t layerCount) {
-    if (mState == Running) {
-        log("- Process already running");
+    if (mState == Starting || mState == Running || mState == Pausing || mState == Paused) {
+        log("- Process already active");
         return;
     }
-    
+
     if (!mScanManager) {
         log("-- ScanStreamingManager not initialized");
         return;
     }
-    
+
     log(QString("- Starting TEST SLM Process (%1 layers @ %2 mm)").arg(layerCount).arg(layerThickness));
     log("- Mode: Synthetic layers - NO SLICE FILE, NO OPC");
-    
-    // Connect finish signal (test mode doesn't use worker threads)
+
     if (mScanManager) {
         disconnect(mScanManager, &ScanStreamingManager::finished, this, nullptr);
+        disconnect(mScanManager, &ScanStreamingManager::pausedAtLayer, this, nullptr);
         connect(mScanManager, &ScanStreamingManager::finished,
                 this, &ProcessController::onScanProcessFinished, Qt::QueuedConnection);
+        connect(mScanManager, &ScanStreamingManager::pausedAtLayer,
+                this, &ProcessController::onScanPausedAtLayer, Qt::QueuedConnection);
     }
     
     // Start test process (synthetic layers, no OPC, no worker threads)
@@ -650,38 +790,34 @@ void ProcessController::onWorkerOPCDataUpdated(const OPCServerManagerUA::OPCData
 }
 
 void ProcessController::onOPCDataUpdated(const OPCServerManagerUA::OPCData& data) {
-    if (mState != Running) {
+    // Allow handshake completion during both Running and Pausing (so active layer finishes cleanly before pause)
+    if (mState != Running && mState != Pausing) {
         return;
     }
-    
-    // ========== CRITICAL FIX: BIDIRECTIONAL HANDSHAKE ==========
-    //
-    // PROBLEM: mPreviousPowderSurfaceDone stays TRUE after first layer,
-    // causing edge detection to fail for all subsequent layers.
-    //
-    // SOLUTION: Reset flag when LaySurface_Done goes FALSE (simulator reset),
-    // re-enabling edge detection for next layer.
-    //
-    
-    bool currentPowderSurfaceDone = (data.powderSurfaceDone != 0);
-    
-    // RISING EDGE: LaySurface_Done FALSE → TRUE (layer prepared)
-    if (!mPreviousPowderSurfaceDone && currentPowderSurfaceDone) {
-        log(QString("✅ Rising edge detected: LaySurface_Done TRUE (layer %1 ready)")
-            .arg(mCurrentLayerNumber + 1));
+
+    // Primary handshake: monotonic completed-sweep sequence number from OPCServerManagerUA.
+    // Guarantees zero missed transitions across back-to-back layers regardless of 250ms polling alignment.
+    if (data.completedSweepSequence > mLastHandledSweepSequence) {
+        mLastHandledSweepSequence = data.completedSweepSequence;
+        mPreviousPowderSurfaceDone = true;
+        log(QString("✅ PLC sweep #%1 detected (layer %2 ready, Z_Stacks=%3)")
+            .arg(data.completedSweepSequence)
+            .arg(mCurrentLayerNumber + 1)
+            .arg(data.stacksLeft));
         handlePowderSurfaceComplete();
+        return;
     }
-    
-    // FALLING EDGE: LaySurface_Done TRUE → FALSE (simulator reset for next cycle)
-    // This happens after client calls writeLayerExecutionComplete()
-    if (mPreviousPowderSurfaceDone && !currentPowderSurfaceDone) {
-        log(QString("🔄 Falling edge detected: LaySurface_Done FALSE (ready for next layer request)"));
-        // Reset edge detector so next rising edge can be detected
-        // This is critical for layer 2, 3, 4, ... N to work correctly
+
+    // Fallback boolean edge detector (only used if sequence counter is unused / 0)
+    if (data.completedSweepSequence == 0 && mLastHandledSweepSequence == 0) {
+        bool currentPowderSurfaceDone = (data.powderSurfaceDone != 0);
+        if (!mPreviousPowderSurfaceDone && currentPowderSurfaceDone) {
+            log(QString("✅ Rising edge detected: LaySurface_Done TRUE (layer %1 ready)")
+                .arg(mCurrentLayerNumber + 1));
+            handlePowderSurfaceComplete();
+        }
+        mPreviousPowderSurfaceDone = currentPowderSurfaceDone;
     }
-    
-    // Update state for next iteration
-    mPreviousPowderSurfaceDone = currentPowderSurfaceDone;
 }
 
 void ProcessController::handlePowderSurfaceComplete() {

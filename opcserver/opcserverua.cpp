@@ -1,8 +1,10 @@
 ﻿#include "opcserverua.h"
 
 #include <QThread>
+#include <QStringList>
 #include <cstring>
 #include <chrono>
+#include <cmath>
 
 // ============================================================================
 // OPCServerManagerUA Implementation
@@ -73,70 +75,74 @@ bool OPCServerManagerUA::initialize() {
 	// Ensure any previous polling thread is stopped before re-initializing
 	stopPolling();
 
-	std::scoped_lock lock(mStateMutex);
+	{
+		std::scoped_lock lock(mStateMutex);
 
-	try {
-		log("========== OPC UA Initialization Starting ==========");
-		log("Connecting to OPC UA Server...");
+		try {
+			log("========== OPC UA Initialization Starting ==========");
+			log("Connecting to OPC UA Server...");
 
-		// ========== Reset connection loss flag on new initialization ==========
-		mConnectionLost = false;
+			// ========== Reset connection loss flag on new initialization ==========
+			mConnectionLost = false;
 
-		// ========== Get server URL from environment or use default ==========
-		QByteArray envUrl = qgetenv("OPC_UA_URL");
-		if (!envUrl.isEmpty()) {
-			mServerUrl = QString::fromLocal8Bit(envUrl);
-			log(QString("OPC UA URL from OPC_UA_URL: %1").arg(mServerUrl));
-		}
-		else {
-			mServerUrl = DEFAULT_SERVER_URL;
-			log(QString("OPC UA URL (default): %1").arg(DEFAULT_SERVER_URL));
-		}
-
-		// ========== Get namespace index from environment or use default ==========
-		QByteArray envNs = qgetenv("OPC_UA_NAMESPACE_INDEX");
-		if (!envNs.isEmpty()) {
-			bool ok;
-			uint16_t nsIndex = envNs.toUInt(&ok);
-			if (ok) {
-				mNamespaceIndex = nsIndex;
-				log(QString("OPC UA namespace index from OPC_UA_NAMESPACE_INDEX: %1").arg(mNamespaceIndex));
+			// ========== Get server URL from environment or use default ==========
+			QByteArray envUrl = qgetenv("OPC_UA_URL");
+			if (!envUrl.isEmpty()) {
+				mServerUrl = QString::fromLocal8Bit(envUrl);
+				log(QString("OPC UA URL from OPC_UA_URL: %1").arg(mServerUrl));
 			}
-		}
-		else {
-			log(QString("OPC UA namespace index (default): %1").arg(DEFAULT_NAMESPACE_INDEX));
-		}
+			else {
+				mServerUrl = DEFAULT_SERVER_URL;
+				log(QString("OPC UA URL (default): %1").arg(DEFAULT_SERVER_URL));
+			}
 
-		log(QString("Configured namespace index: %1").arg(mNamespaceIndex));
+			// ========== Get namespace index from environment or use default ==========
+			QByteArray envNs = qgetenv("OPC_UA_NAMESPACE_INDEX");
+			if (!envNs.isEmpty()) {
+				bool ok;
+				uint16_t nsIndex = envNs.toUInt(&ok);
+				if (ok) {
+					mNamespaceIndex = nsIndex;
+					log(QString("OPC UA namespace index from OPC_UA_NAMESPACE_INDEX: %1").arg(mNamespaceIndex));
+				}
+			}
+			else {
+				log(QString("OPC UA namespace index (default): %1").arg(DEFAULT_NAMESPACE_INDEX));
+			}
 
-		// ========== Connect to OPC UA server ==========
-		log("Initiating connection phase...");
-		if (!connectToServer()) {
-			log("ERROR: Failed to connect to OPC UA server");
-			log("========== OPC UA Initialization FAILED ==========");
+			log(QString("Configured namespace index: %1").arg(mNamespaceIndex));
+
+			// ========== Connect to OPC UA server ==========
+			log("Initiating connection phase...");
+			if (!connectToServer()) {
+				log("ERROR: Failed to connect to OPC UA server");
+				log("========== OPC UA Initialization FAILED ==========");
+				mIsInitialized = false;
+				return false;
+			}
+
+			log("OPC UA Server connected successfully");
+
+			// ========== Setup all node IDs ==========
+			log("Setting up node IDs...");
+			setupNodeIds();
+
+			mIsInitialized = true;
+		}
+		catch (const std::exception& e) {
+			log(QString("EXCEPTION during OPC UA init: %1").arg(e.what()));
 			mIsInitialized = false;
+			disconnectFromServer();
 			return false;
 		}
-
-		log("OPC UA Server connected successfully");
-
-
-		// ========== Setup all node IDs ==========
-		log("Setting up node IDs...");
-		setupNodeIds();
-
-		log("OPC UA Server initialized successfully");
-		log("========== OPC UA Initialization COMPLETE ==========");
-		mIsInitialized = true;
-
-		return true;
 	}
-	catch (const std::exception& e) {
-		log(QString("EXCEPTION during OPC UA init: %1").arg(e.what()));
-		mIsInitialized = false;
-		disconnectFromServer();
-		return false;
-	}
+
+	// Probe optional live FHPP_CTRL cylinder position & homing nodes OUTSIDE mStateMutex
+	probeOptionalNodes();
+
+	log("OPC UA Server initialized successfully");
+	log("========== OPC UA Initialization COMPLETE ==========");
+	return true;
 }
 
 bool OPCServerManagerUA::connectToServer() {
@@ -292,13 +298,25 @@ void OPCServerManagerUA::setupNodeIds() {
 	// mNode_g_Marcer_Source_Cylinder_ActualPosition = createNodeId("|var|CECC-D.Application.GVL.g_Marcer_Source_Cylinder_ActualPosition"); // Does not exist in CODESYS
 	// mNode_g_Marcer_Sink_Cylinder_ActualPosition = createNodeId("|var|CECC-D.Application.GVL.g_Marcer_Sink_Cylinder_ActualPosition");     // Does not exist in CODESYS
 
-	// Optional FHPP_CTRL sub-member nodes (for homing verification & active-low E-Stop)
+	// Optional FHPP_CTRL sub-member nodes (for homing verification, diagnostics, recovery & active-low E-Stop)
 	mNode_Source_HomingValid = createNodeId("|var|CECC-D.Application.GVL.Marcer_Source_Cylinder.HomingValid");
 	mNode_Sink_HomingValid = createNodeId("|var|CECC-D.Application.GVL.Marcer_Sink_Cylinder.HomingValid");
 	mNode_Sweeper_HomingValid = createNodeId("|var|CECC-D.Application.GVL.Marcer_Sweeper.HomingValid");
 	mNode_Source_Stop = createNodeId("|var|CECC-D.Application.GVL.Marcer_Source_Cylinder.Stop");
 	mNode_Sink_Stop = createNodeId("|var|CECC-D.Application.GVL.Marcer_Sink_Cylinder.Stop");
 	mNode_Sweeper_Stop = createNodeId("|var|CECC-D.Application.GVL.Marcer_Sweeper.Stop");
+	mNode_Source_EnableDrive = createNodeId("|var|CECC-D.Application.GVL.Marcer_Source_Cylinder.EnableDrive");
+	mNode_Sink_EnableDrive = createNodeId("|var|CECC-D.Application.GVL.Marcer_Sink_Cylinder.EnableDrive");
+	mNode_Sweeper_EnableDrive = createNodeId("|var|CECC-D.Application.GVL.Marcer_Sweeper.EnableDrive");
+	mNode_Source_Fault = createNodeId("|var|CECC-D.Application.GVL.Marcer_Source_Cylinder.Fault");
+	mNode_Sink_Fault = createNodeId("|var|CECC-D.Application.GVL.Marcer_Sink_Cylinder.Fault");
+	mNode_Sweeper_Fault = createNodeId("|var|CECC-D.Application.GVL.Marcer_Sweeper.Fault");
+	mNode_Source_ResetFault = createNodeId("|var|CECC-D.Application.GVL.Marcer_Source_Cylinder.ResetFault");
+	mNode_Sink_ResetFault = createNodeId("|var|CECC-D.Application.GVL.Marcer_Sink_Cylinder.ResetFault");
+	mNode_Sweeper_ResetFault = createNodeId("|var|CECC-D.Application.GVL.Marcer_Sweeper.ResetFault");
+	mNode_Source_StartTask = createNodeId("|var|CECC-D.Application.GVL.Marcer_Source_Cylinder.StartTask");
+	mNode_Sink_StartTask = createNodeId("|var|CECC-D.Application.GVL.Marcer_Sink_Cylinder.StartTask");
+	mNode_Sweeper_StartTask = createNodeId("|var|CECC-D.Application.GVL.Marcer_Sweeper.StartTask");
 
 	// ========== Prepare2Process nodes (DISABLED: POU is empty & not exported in CODESYS) ==========
 	// mNode_LaySurface = createNodeId("|var|CECC-D.Application.Prepare2Process.LaySurface");
@@ -374,9 +392,29 @@ bool OPCServerManagerUA::readInt32Node(const UA_NodeId& nodeId, int& value, bool
 		UA_Variant_clear(&variant);
 		return true;
 	}
+	else if (variant.type == &UA_TYPES[UA_TYPES_UINT32] && variant.data) {
+		value = static_cast<int>(*static_cast<uint32_t*>(variant.data));
+		UA_Variant_clear(&variant);
+		return true;
+	}
+	else if (variant.type == &UA_TYPES[UA_TYPES_UINT16] && variant.data) {
+		value = static_cast<int>(*static_cast<uint16_t*>(variant.data));
+		UA_Variant_clear(&variant);
+		return true;
+	}
+	else if (variant.type == &UA_TYPES[UA_TYPES_FLOAT] && variant.data) {
+		value = static_cast<int>(std::lround(*static_cast<float*>(variant.data)));
+		UA_Variant_clear(&variant);
+		return true;
+	}
+	else if (variant.type == &UA_TYPES[UA_TYPES_DOUBLE] && variant.data) {
+		value = static_cast<int>(std::lround(*static_cast<double*>(variant.data)));
+		UA_Variant_clear(&variant);
+		return true;
+	}
 	else {
 		if (logErrors) {
-			log(QString("ERROR: Node type mismatch (expected Int32/Int16, got %1)")
+			log(QString("ERROR: Node type mismatch (expected numeric, got %1)")
 				.arg(variant.type ? variant.type->typeName : "null"));
 		}
 		UA_Variant_clear(&variant);
@@ -520,7 +558,7 @@ bool OPCServerManagerUA::writeInt16Node(const UA_NodeId& nodeId, int16_t value) 
 
 	return true;
 }
-bool OPCServerManagerUA::writeBoolNode(const UA_NodeId& nodeId, bool value) {
+bool OPCServerManagerUA::writeBoolNode(const UA_NodeId& nodeId, bool value, bool logErrors) {
 	if (UA_NodeId_isNull(&nodeId)) {
 		return false;
 	}
@@ -540,7 +578,9 @@ bool OPCServerManagerUA::writeBoolNode(const UA_NodeId& nodeId, bool value) {
 		std::scoped_lock lock(mUaCallMutex, mStateMutex);
 
 		if (mConnectionLost || !mClient || !mIsInitialized) {
-			log("OPC UA not initialized - cannot write Bool node");
+			if (logErrors) {
+				log("OPC UA not initialized - cannot write Bool node");
+			}
 			return false;
 		}
 
@@ -553,7 +593,7 @@ bool OPCServerManagerUA::writeBoolNode(const UA_NodeId& nodeId, bool value) {
 			status == UA_STATUSCODE_BADSESSIONCLOSED) {
 			handleConnectionLoss(QString::fromUtf8(UA_StatusCode_name(status)));
 		}
-		else {
+		else if (logErrors) {
 			log(QString("ERROR: Failed to write Bool node: %1")
 				.arg(QString::fromUtf8(UA_StatusCode_name(status))));
 		}
@@ -586,23 +626,42 @@ bool OPCServerManagerUA::readData(OPCData& data) {
 		int surfacesControl = 0;
 		bool startUpActive = false;
 
-		// Read cylinder positions from MakeSurface
-		if (readInt32Node(mNode_Marcer_Source_Cylinder_ActualPosition, tempInt)) {
-			data.sourceCylPosition = tempInt;
-			data.g_sourceCylPosition = tempInt; // Mirror: GVL.g_Marcer_Source_Cylinder_ActualPosition does not exist in PLC
+		// Read cylinder positions:
+		//   - MakeSurface.Marcer_*_ActualPosition: POU snapshot/step position
+		//   - GVL.Marcer_*_Cylinder.<ActualPosition>: live Festo FHPP_CTRL axis feedback (when exported in CODESYS)
+		int makeSurfSrc = 0;
+		int makeSurfSink = 0;
+		const bool makeSurfSrcOk = readInt32Node(mNode_Marcer_Source_Cylinder_ActualPosition, makeSurfSrc);
+		const bool makeSurfSinkOk = readInt32Node(mNode_Marcer_Sink_Cylinder_ActualPosition, makeSurfSink);
+
+		if (makeSurfSrcOk) {
+			data.sourceCylPosition = makeSurfSrc;
+			data.g_sourceCylPosition = makeSurfSrc;
 			cylReadOk = true;
 		}
 		else {
 			coreSuccess = false;
 		}
 
-		if (readInt32Node(mNode_Marcer_Sink_Cylinder_ActualPosition, tempInt)) {
-			data.sinkCylPosition = tempInt;
-			data.g_sinkCylPosition = tempInt;   // Mirror: GVL.g_Marcer_Sink_Cylinder_ActualPosition does not exist in PLC
+		if (makeSurfSinkOk) {
+			data.sinkCylPosition = makeSurfSink;
+			data.g_sinkCylPosition = makeSurfSink;
 			cylReadOk = true;
 		}
 		else {
 			coreSuccess = false;
+		}
+
+		// Override live position displays when GVL FHPP_CTRL live actual-position nodes are available
+		if (mLiveSourcePosSupported.load() && readInt32Node(mNode_Live_Source_ActualPosition, tempInt, false)) {
+			data.sourceCylPosition = tempInt;
+			data.g_sourceCylPosition = makeSurfSrcOk ? makeSurfSrc : tempInt;
+			cylReadOk = true;
+		}
+		if (mLiveSinkPosSupported.load() && readInt32Node(mNode_Live_Sink_ActualPosition, tempInt, false)) {
+			data.sinkCylPosition = tempInt;
+			data.g_sinkCylPosition = makeSurfSinkOk ? makeSurfSink : tempInt;
+			cylReadOk = true;
 		}
 
 		// Read remaining stack count (CODESYS INT -> Int16, handled by readInt32Node)
@@ -629,9 +688,9 @@ bool OPCServerManagerUA::readData(OPCData& data) {
 			coreSuccess = false;
 		}
 
-		// Optional: verify homing directly via GVL FHPP_CTRL sub-members (do not fail readData if unavailable)
+		// Optional: verify homing directly via GVL FHPP_CTRL sub-members (only queried if probe succeeded)
 		bool srcHomed = false, sinkHomed = false, sweeperHomed = false;
-		bool homingReadable =
+		bool homingReadable = mHomingNodesSupported.load() &&
 			readBoolNode(mNode_Source_HomingValid, srcHomed, false) &&
 			readBoolNode(mNode_Sink_HomingValid, sinkHomed, false) &&
 			readBoolNode(mNode_Sweeper_HomingValid, sweeperHomed, false);
@@ -651,6 +710,12 @@ bool OPCServerManagerUA::readData(OPCData& data) {
 		}
 
 		if (surfacesControlRead) {
+			const int prevSc = mLastSurfacesControl.exchange(surfacesControl);
+			if (prevSc != surfacesControl) {
+				log(QString("[PLC] MakeSurface.Surfaces_Control: %1 -> %2 (Z_Stacks=%3)")
+					.arg(prevSc).arg(surfacesControl).arg(data.stacksLeft));
+			}
+
 			// Derive Ready2Powder: PLC is parked in State 3 waiting for Layer_Ready (or State 0 after completing init)
 			data.ready2Powder = (surfacesControl == 3) ? 1 : 0;
 
@@ -660,16 +725,34 @@ bool OPCServerManagerUA::readData(OPCData& data) {
 				if (surfacesControl >= 4 && surfacesControl <= 6) {
 					mLayerSawSweepState = true;
 				}
+				else if (!mLayerSawSweepState && surfacesControl == 3) {
+					const int initStacks = mPendingInitialZStacks.load();
+					if (initStacks > 0 && data.stacksLeft < initStacks) {
+						// Z_Stacks already decremented during sweep
+						mLayerSawSweepState = true;
+					} else {
+						// Arrived at State 3 after initial positioning (0->1->2->3); ensure Layer_Ready is asserted
+						bool layerReadyNow = true;
+						if (readBoolNode(mNode_Layer_Ready, layerReadyNow, false) && !layerReadyNow) {
+							log("PLC arrived at State 3 while layer prep pending with Layer_Ready=FALSE -> asserting Layer_Ready=TRUE");
+							writeBoolNode(mNode_Layer_Ready, true, false);
+						}
+					}
+				}
+
 				if (mLayerSawSweepState && (surfacesControl == 3 || surfacesControl == 0)) {
 					mLayerPrepPending = false;
 					mLayerSawSweepState = false;
+					mPendingInitialZStacks.store(0);
 					mLayerPreparedLatched = true;
-					log(QString("PLC recoater sweep complete (Surfaces_Control=%1, Z_Stacks=%2)")
-						.arg(surfacesControl).arg(data.stacksLeft));
+					const uint64_t sweepSeq = ++mCompletedSweepSequence;
+					log(QString("PLC recoater sweep #%1 complete (Surfaces_Control=%2, Z_Stacks=%3)")
+						.arg(sweepSeq).arg(surfacesControl).arg(data.stacksLeft));
 				}
 			}
 		}
 		data.powderSurfaceDone = mLayerPreparedLatched ? 1 : 0;
+		data.completedSweepSequence = mCompletedSweepSequence.load();
 
 		// PREVIOUS CODE (DISABLED): The following 5 nodes do not exist in the CODESYS project,
 		// which caused readData() to ALWAYS fail and NEVER emit dataUpdated(data):
@@ -764,6 +847,23 @@ bool OPCServerManagerUA::writePowderFillParameters(int layers, int deltaSource, 
 
 	// ========== Perform writes outside state mutex ==========
 	try {
+		// Verify Festo FHPP_CTRL drive health & release any active-low Stop=FALSE left from a prior E-Stop
+		checkAndPrepareDrivesForMotion();
+
+		// If MakeSurface was left stuck in a non-idle state (e.g. State 1/2/3), reset cleanly to State 0 first
+		int prevSc = 0;
+		if (readInt32Node(mNode_Surfaces_Control, prevSc, false) && prevSc != 0) {
+			log(QString("Resetting previous MakeSurface state (Surfaces_Control=%1 -> 0) before Powder Fill").arg(prevSc));
+			writeBoolNode(mNode_StartSurfaces, false, false);
+			writeBoolNode(mNode_Layer_Ready, false, false);
+			writeBoolNode(mNode_Source_Ready, false, false);
+			writeInt16Node(mNode_Surfaces_Control, 0);
+			writeBoolNode(mNode_Sink_StartTask, false, false);
+			writeBoolNode(mNode_Source_StartTask, false, false);
+			writeBoolNode(mNode_Sweeper_StartTask, false, false);
+			QThread::msleep(150);
+		}
+
 		QThread::msleep(OPERATION_SLEEP_MS);
 
 		// 1. Z_Stacks (CODESYS INT -> Int16)
@@ -846,45 +946,106 @@ bool OPCServerManagerUA::writeLayerParameters(int layers, int deltaSource, int d
 		//   State 4/5/6 (Sweeping) -> PLC clears Layer_Ready=FALSE in State 4, sweeps, decrements Z_Stacks
 		//   readData() sets powderSurfaceDone=1 once Surfaces_Control returns from 4..6 to 3 or 0.
 
+		// Disarm sweep detector BEFORE preparing PLC registers so background polling cannot
+		// prematurely trigger against the previous layer's Z_Stacks value while we write deltas.
+		mLayerPrepPending = false;
 		mLayerPreparedLatched = false;
 		mLayerSawSweepState = false;
-		mLayerPrepPending = true;
+		mPendingInitialZStacks.store(0);
+
+		// Guard against zero/negative deltas (which stall MakeSurface State 4 cylinder motion)
+		if (deltaSource <= 0) {
+			int existingSrc = 0;
+			if (readInt32Node(mNode_delta_Source, existingSrc, false) && existingSrc > 0) {
+				deltaSource = existingSrc;
+			} else {
+				deltaSource = 50;
+			}
+			log(QString("WARNING: Requested Delta_Source <= 0; using %1 microns").arg(deltaSource));
+		}
+		if (deltaSink <= 0) {
+			int existingSink = 0;
+			if (readInt32Node(mNode_delta_Sink, existingSink, false) && existingSink > 0) {
+				deltaSink = existingSink;
+			} else {
+				deltaSink = 50;
+			}
+			log(QString("WARNING: Requested Delta_Sink <= 0; using %1 microns").arg(deltaSink));
+		}
+
+		int surfacesControl = 0;
+		int currentZStacks = 0;
+		const bool scOk = readInt32Node(mNode_Surfaces_Control, surfacesControl);
+		const bool zsOk = readInt32Node(mNode_Z_Stacks, currentZStacks);
+		log(QString("PLC state before layer trigger: Surfaces_Control=%1 (readOk=%2), Z_Stacks=%3 (readOk=%4)")
+			.arg(surfacesControl).arg(scOk).arg(currentZStacks).arg(zsOk));
+
+		// Only run 15-node Festo FHPP_CTRL health/recovery check when NOT already cleanly parked at State 3
+		if (surfacesControl != 3) {
+			checkAndPrepareDrivesForMotion();
+		}
 
 		if (!writeInt32Node(mNode_delta_Source, deltaSource)) {
-			mLayerPrepPending = false;
 			return false;
 		}
 		QThread::msleep(OPERATION_SLEEP_MS);
 
 		if (!writeInt32Node(mNode_delta_Sink, deltaSink)) {
-			mLayerPrepPending = false;
 			return false;
 		}
 		QThread::msleep(OPERATION_SLEEP_MS);
 
-		int surfacesControl = 0;
-		int currentZStacks = 0;
-		readInt32Node(mNode_Surfaces_Control, surfacesControl);
-		readInt32Node(mNode_Z_Stacks, currentZStacks);
-
 		const int requestedStacks = (layers > 0) ? layers : 1;
+
+		// Detect & recover if MakeSurface is STALLED in an intermediate state (1, 2, 4, 5, or 6)
+		// from an earlier stopped/interrupted command (where FHPP StartTask rising edge was already consumed).
+		if (surfacesControl != 0 && surfacesControl != 3) {
+			int srcPos0 = 0, sinkPos0 = 0;
+			const UA_NodeId& srcPosNode = mLiveSourcePosSupported.load()
+				? mNode_Live_Source_ActualPosition : mNode_Marcer_Source_Cylinder_ActualPosition;
+			const UA_NodeId& sinkPosNode = mLiveSinkPosSupported.load()
+				? mNode_Live_Sink_ActualPosition : mNode_Marcer_Sink_Cylinder_ActualPosition;
+
+			readInt32Node(srcPosNode, srcPos0, false);
+			readInt32Node(sinkPosNode, sinkPos0, false);
+			QThread::msleep(300);
+
+			int srcPos1 = srcPos0, sinkPos1 = sinkPos0, scAfter = surfacesControl;
+			readInt32Node(srcPosNode, srcPos1, false);
+			readInt32Node(sinkPosNode, sinkPos1, false);
+			readInt32Node(mNode_Surfaces_Control, scAfter, false);
+			readInt32Node(mNode_Z_Stacks, currentZStacks, false);
+
+			if (scAfter == surfacesControl && srcPos1 == srcPos0 && sinkPos1 == sinkPos0) {
+				log(QString("WARNING: MakeSurface is stalled in Surfaces_Control=%1 (no drive motion). Resetting to State 0 and re-triggering cleanly...")
+					.arg(surfacesControl));
+				writeBoolNode(mNode_StartSurfaces, false, false);
+				writeBoolNode(mNode_Layer_Ready, false, false);
+				writeBoolNode(mNode_Source_Ready, false, false);
+				writeInt16Node(mNode_Surfaces_Control, 0);
+				writeBoolNode(mNode_Sink_StartTask, false, false);
+				writeBoolNode(mNode_Source_StartTask, false, false);
+				writeBoolNode(mNode_Sweeper_StartTask, false, false);
+				QThread::msleep(150);
+				surfacesControl = 0;
+			} else {
+				surfacesControl = scAfter;
+			}
+		}
 
 		if (surfacesControl == 0) {
 			// PLC is idle: start full MakeSurface cycle (0 -> 1 -> 2 -> 3 -> 4 -> 5 -> 6)
 			if (!writeInt16Node(mNode_Z_Stacks, static_cast<int16_t>(requestedStacks))) {
-				mLayerPrepPending = false;
 				return false;
 			}
 			QThread::msleep(OPERATION_SLEEP_MS);
 
 			if (!writeBoolNode(mNode_Source_Ready, true)) {
-				mLayerPrepPending = false;
 				return false;
 			}
 			QThread::msleep(OPERATION_SLEEP_MS);
 
 			if (!writeBoolNode(mNode_Layer_Ready, true)) {
-				mLayerPrepPending = false;
 				return false;
 			}
 			QThread::msleep(OPERATION_SLEEP_MS);
@@ -892,47 +1053,69 @@ bool OPCServerManagerUA::writeLayerParameters(int layers, int deltaSource, int d
 			writeBoolNode(mNode_StartSurfaces, false);
 			QThread::msleep(100);
 			if (!writeBoolNode(mNode_StartSurfaces, true)) {
-				mLayerPrepPending = false;
 				return false;
 			}
+
+			// Arm detector ONLY AFTER Z_Stacks and StartSurfaces=TRUE have been written
+			mPendingInitialZStacks.store(requestedStacks);
+			mLayerSawSweepState = false;
+			mLayerPrepPending = true;
 
 			log(QString("Layer requested from idle (Z_Stacks=%1, Delta=%2/%3) - StartSurfaces=TRUE, Source_Ready=TRUE, Layer_Ready=TRUE")
 				.arg(requestedStacks).arg(deltaSource).arg(deltaSink));
 		}
 		else if (surfacesControl == 1 || surfacesControl == 2) {
-			// Initial Sink/Source positioning in progress: release State 2 & State 3 interlocks
+			// Initial Sink/Source positioning actively moving: update Z_Stacks & release interlocks
+			const int targetStacks = (currentZStacks >= requestedStacks) ? currentZStacks : requestedStacks;
+			if (currentZStacks < requestedStacks) {
+				writeInt16Node(mNode_Z_Stacks, static_cast<int16_t>(requestedStacks));
+			}
 			if (!writeBoolNode(mNode_Source_Ready, true)) {
-				mLayerPrepPending = false;
 				return false;
 			}
 			if (!writeBoolNode(mNode_Layer_Ready, true)) {
-				mLayerPrepPending = false;
 				return false;
 			}
-			log(QString("Layer requested while positioning (Surfaces_Control=%1) - Source_Ready=TRUE, Layer_Ready=TRUE")
-				.arg(surfacesControl));
+
+			mPendingInitialZStacks.store(targetStacks);
+			mLayerSawSweepState = false;
+			mLayerPrepPending = true;
+
+			log(QString("Layer requested while actively positioning (Surfaces_Control=%1, Z_Stacks=%2) - Source_Ready=TRUE, Layer_Ready=TRUE")
+				.arg(surfacesControl).arg(targetStacks));
 		}
 		else if (surfacesControl == 3) {
-			// Parked at layer boundary: only reload Z_Stacks if exhausted (<=0),
-			// otherwise preserve active build countdown so PLC doesn't exit to State 0 after 1 layer.
-			if (currentZStacks <= 0) {
+			// Parked at layer boundary: ensure Z_Stacks covers remaining build layers
+			// so PLC stays in State 3 between layers instead of dropping to State 0 early.
+			const int targetStacks = (currentZStacks >= requestedStacks) ? currentZStacks : requestedStacks;
+			if (currentZStacks < requestedStacks) {
 				if (!writeInt16Node(mNode_Z_Stacks, static_cast<int16_t>(requestedStacks))) {
-					mLayerPrepPending = false;
 					return false;
 				}
 				QThread::msleep(OPERATION_SLEEP_MS);
 			}
 
+			writeBoolNode(mNode_Source_Ready, true);
+
+			// Update mPendingInitialZStacks BEFORE pulsing Layer_Ready=TRUE and arming mLayerPrepPending
+			mPendingInitialZStacks.store(targetStacks);
+			mLayerSawSweepState = false;
+
 			if (!writeBoolNode(mNode_Layer_Ready, true)) {
-				mLayerPrepPending = false;
+				mPendingInitialZStacks.store(0);
 				return false;
 			}
+
+			mLayerPrepPending = true;
+
 			log(QString("Next layer triggered at State 3 (Z_Stacks=%1, Delta=%2/%3) - Layer_Ready=TRUE")
-				.arg(currentZStacks > 0 ? currentZStacks : requestedStacks).arg(deltaSource).arg(deltaSink));
+				.arg(targetStacks).arg(deltaSource).arg(deltaSink));
 		}
 		else {
 			// Already sweeping (States 4, 5, or 6)
+			mPendingInitialZStacks.store(currentZStacks);
 			mLayerSawSweepState = true;
+			mLayerPrepPending = true;
 			log(QString("Layer sweep already active (Surfaces_Control=%1) - waiting for return to State 3/0")
 				.arg(surfacesControl));
 		}
@@ -982,6 +1165,57 @@ bool OPCServerManagerUA::writeBottomLayerParameters(int layers, int deltaSource,
 			.arg(layers));
 	}
 	return writeLayerParameters(layers, deltaSource, deltaSink);
+}
+
+bool OPCServerManagerUA::writeStopProcess() {
+	bool canWrite = false;
+	{
+		std::scoped_lock lock(mStateMutex);
+		if (mConnectionLost) {
+			return false;
+		}
+		canWrite = (mIsInitialized && mClient);
+	}
+
+	// Reset client-side layer handshake flags so a subsequent run starts completely clean
+	mLayerPrepPending = false;
+	mLayerSawSweepState = false;
+	mLayerPreparedLatched = false;
+
+	if (!canWrite) {
+		return false;
+	}
+
+	// Return MakeSurface state machine cleanly to Idle (0) without latching active-low FHPP Stop=FALSE
+	writeBoolNode(mNode_Layer_Ready, false, false);
+	writeBoolNode(mNode_Source_Ready, false, false);
+	writeBoolNode(mNode_StartSurfaces, false, false);
+	writeInt16Node(mNode_Surfaces_Control, 0);
+	writeInt16Node(mNode_Z_Stacks, 0);
+
+	log("PLC MakeSurface state reset to Idle (Surfaces_Control=0, Z_Stacks=0, interlocks cleared)");
+	return true;
+}
+
+bool OPCServerManagerUA::writeReleaseDriveStops() {
+	bool canWrite = false;
+	{
+		std::scoped_lock lock(mStateMutex);
+		canWrite = (!mConnectionLost && mIsInitialized && mClient);
+	}
+
+	if (!canWrite) {
+		return false;
+	}
+
+	// Release active-low Stop (TRUE = permitted to move) on Festo FHPP_CTRL drives if exported
+	const bool s1 = writeBoolNode(mNode_Source_Stop, true, false);
+	const bool s2 = writeBoolNode(mNode_Sink_Stop, true, false);
+	const bool s3 = writeBoolNode(mNode_Sweeper_Stop, true, false);
+	if (s1 || s2 || s3) {
+		log("Festo FHPP_CTRL drive Stop interlocks released (Stop=TRUE)");
+	}
+	return true;
 }
 
 bool OPCServerManagerUA::writeEmergencyStop() {
@@ -1091,9 +1325,10 @@ bool OPCServerManagerUA::writeLayerExecutionComplete(int layerNumber) {
 
 		// Clear client-side latch so readData() outputs powderSurfaceDone=0 (falling edge)
 		// and ProcessController::onOPCDataUpdated() re-arms for the next layer.
-		mLayerPreparedLatched = false;
 		mLayerPrepPending = false;
+		mLayerPreparedLatched = false;
 		mLayerSawSweepState = false;
+		mPendingInitialZStacks.store(0);
 
 		// Defensively ensure MakeSurface.Layer_Ready is FALSE (PLC State 4 also clears it)
 		if (!writeBoolNode(mNode_Layer_Ready, false)) {
@@ -1146,12 +1381,30 @@ void OPCServerManagerUA::clearAllNodeIds() {
 	// UA_NodeId_clear(&mNode_g_Marcer_Sink_Cylinder_ActualPosition);   // Does not exist in CODESYS
 
 	// Optional GVL FHPP_CTRL sub-member nodes
+	UA_NodeId_clear(&mNode_Live_Source_ActualPosition);
+	UA_NodeId_clear(&mNode_Live_Sink_ActualPosition);
+	mLiveSourcePosSupported.store(false);
+	mLiveSinkPosSupported.store(false);
+	mHomingNodesSupported.store(false);
+
 	UA_NodeId_clear(&mNode_Source_HomingValid);
 	UA_NodeId_clear(&mNode_Sink_HomingValid);
 	UA_NodeId_clear(&mNode_Sweeper_HomingValid);
 	UA_NodeId_clear(&mNode_Source_Stop);
 	UA_NodeId_clear(&mNode_Sink_Stop);
 	UA_NodeId_clear(&mNode_Sweeper_Stop);
+	UA_NodeId_clear(&mNode_Source_EnableDrive);
+	UA_NodeId_clear(&mNode_Sink_EnableDrive);
+	UA_NodeId_clear(&mNode_Sweeper_EnableDrive);
+	UA_NodeId_clear(&mNode_Source_Fault);
+	UA_NodeId_clear(&mNode_Sink_Fault);
+	UA_NodeId_clear(&mNode_Sweeper_Fault);
+	UA_NodeId_clear(&mNode_Source_ResetFault);
+	UA_NodeId_clear(&mNode_Sink_ResetFault);
+	UA_NodeId_clear(&mNode_Sweeper_ResetFault);
+	UA_NodeId_clear(&mNode_Source_StartTask);
+	UA_NodeId_clear(&mNode_Sink_StartTask);
+	UA_NodeId_clear(&mNode_Sweeper_StartTask);
 
 	// Prepare2Process nodes (DISABLED)
 	// UA_NodeId_clear(&mNode_LaySurface);
@@ -1340,6 +1593,217 @@ void OPCServerManagerUA::stop() {
 	// The destructor will handle the final join.
 
 	log("OPC UA connection stopped successfully");
+}
+
+QStringList OPCServerManagerUA::browseChildNodes(const QString& parentNodeIdStr) {
+	QStringList children;
+	UA_NodeId parentNode = createNodeId(parentNodeIdStr);
+
+	UA_BrowseRequest bReq;
+	UA_BrowseRequest_init(&bReq);
+	bReq.requestedMaxReferencesPerNode = 200;
+	bReq.nodesToBrowse = (UA_BrowseDescription*)UA_Array_new(1, &UA_TYPES[UA_TYPES_BROWSEDESCRIPTION]);
+	bReq.nodesToBrowseSize = 1;
+	UA_NodeId_copy(&parentNode, &bReq.nodesToBrowse[0].nodeId);
+	bReq.nodesToBrowse[0].resultMask = UA_BROWSERESULTMASK_ALL;
+	bReq.nodesToBrowse[0].browseDirection = UA_BROWSEDIRECTION_FORWARD;
+	bReq.nodesToBrowse[0].referenceTypeId = UA_NODEID_NUMERIC(0, UA_NS0ID_HIERARCHICALREFERENCES);
+	bReq.nodesToBrowse[0].includeSubtypes = true;
+
+	UA_BrowseResponse bResp;
+	UA_BrowseResponse_init(&bResp);
+	bool browsed = false;
+	{
+		std::scoped_lock lock(mUaCallMutex, mStateMutex);
+		if (!mConnectionLost && mClient && mIsInitialized) {
+			bResp = UA_Client_Service_browse(mClient.get(), bReq);
+			browsed = true;
+		}
+	}
+
+	if (browsed && bResp.responseHeader.serviceResult == UA_STATUSCODE_GOOD) {
+		for (size_t i = 0; i < bResp.resultsSize; ++i) {
+			if (bResp.results[i].statusCode != UA_STATUSCODE_GOOD) continue;
+			for (size_t j = 0; j < bResp.results[i].referencesSize; ++j) {
+				UA_ReferenceDescription* ref = &bResp.results[i].references[j];
+				if (ref->nodeId.nodeId.identifierType == UA_NODEIDTYPE_STRING &&
+					ref->nodeId.nodeId.identifier.string.data) {
+					children.append(QString::fromUtf8(
+						reinterpret_cast<const char*>(ref->nodeId.nodeId.identifier.string.data),
+						static_cast<int>(ref->nodeId.nodeId.identifier.string.length)));
+				}
+			}
+		}
+	}
+
+	UA_NodeId_clear(&parentNode);
+	UA_BrowseRequest_clear(&bReq);
+	if (browsed) {
+		UA_BrowseResponse_clear(&bResp);
+	}
+	return children;
+}
+
+void OPCServerManagerUA::checkAndPrepareDrivesForMotion() {
+	struct AxisNodes {
+		const char* name;
+		const UA_NodeId& stop;
+		const UA_NodeId& enable;
+		const UA_NodeId& homed;
+		const UA_NodeId& fault;
+		const UA_NodeId& resetFault;
+		const UA_NodeId& startTask;
+	};
+
+	const AxisNodes axes[3] = {
+		{"Source", mNode_Source_Stop, mNode_Source_EnableDrive, mNode_Source_HomingValid, mNode_Source_Fault, mNode_Source_ResetFault, mNode_Source_StartTask},
+		{"Sink", mNode_Sink_Stop, mNode_Sink_EnableDrive, mNode_Sink_HomingValid, mNode_Sink_Fault, mNode_Sink_ResetFault, mNode_Sink_StartTask},
+		{"Sweeper", mNode_Sweeper_Stop, mNode_Sweeper_EnableDrive, mNode_Sweeper_HomingValid, mNode_Sweeper_Fault, mNode_Sweeper_ResetFault, mNode_Sweeper_StartTask}
+	};
+
+	QStringList statusParts;
+	bool anyRecovered = false;
+
+	for (const auto& ax : axes) {
+		bool stopVal = true, enVal = true, homedVal = true, faultVal = false, startVal = false;
+		const bool stopOk = readBoolNode(ax.stop, stopVal, false);
+		const bool enOk = readBoolNode(ax.enable, enVal, false);
+		const bool homedOk = readBoolNode(ax.homed, homedVal, false);
+		const bool faultOk = readBoolNode(ax.fault, faultVal, false);
+		const bool startOk = readBoolNode(ax.startTask, startVal, false);
+
+		if (stopOk || enOk || homedOk || faultOk) {
+			statusParts.append(QString("%1[Stop=%2,En=%3,Homed=%4,Fault=%5,StartTask=%6]")
+				.arg(ax.name)
+				.arg(stopOk ? QString::number(stopVal) : "?")
+				.arg(enOk ? QString::number(enVal) : "?")
+				.arg(homedOk ? QString::number(homedVal) : "?")
+				.arg(faultOk ? QString::number(faultVal) : "?")
+				.arg(startOk ? QString::number(startVal) : "?"));
+		}
+
+		// 1. Release active-low Stop=FALSE left over from a prior software Emergency Stop
+		if (stopOk && !stopVal) {
+			log(QString("Drive %1 had active-low Stop=FALSE (latched from E-Stop) -> releasing Stop=TRUE").arg(ax.name));
+			if (startOk && startVal) {
+				writeBoolNode(ax.startTask, false, false);
+			}
+			writeBoolNode(ax.stop, true, false);
+			anyRecovered = true;
+		}
+
+		// 2. Ensure drive power stage is enabled
+		if (enOk && !enVal) {
+			log(QString("Drive %1 had EnableDrive=FALSE -> setting EnableDrive=TRUE").arg(ax.name));
+			writeBoolNode(ax.enable, true, false);
+			anyRecovered = true;
+		}
+
+		// 3. Clear any latched drive fault via ResetFault rising edge
+		if (faultOk && faultVal) {
+			log(QString("WARNING: Drive %1 has Fault=TRUE -> pulsing ResetFault").arg(ax.name));
+			writeBoolNode(ax.resetFault, false, false);
+			QThread::msleep(50);
+			writeBoolNode(ax.resetFault, true, false);
+			QThread::msleep(100);
+			writeBoolNode(ax.resetFault, false, false);
+			anyRecovered = true;
+		}
+
+		// 4. Warn explicitly if axis is not homed
+		if (homedOk && !homedVal) {
+			log(QString("WARNING: Drive %1 reports HomingValid=FALSE! Click 'Machine Start Up' to home axes before running MakeSurface.")
+				.arg(ax.name));
+		}
+	}
+
+	if (!statusParts.isEmpty()) {
+		log("Festo FHPP_CTRL status: " + statusParts.join(" | "));
+	}
+	if (anyRecovered) {
+		QThread::msleep(150);
+	}
+}
+
+void OPCServerManagerUA::probeOptionalNodes() {
+	// 1. Probe live Festo FHPP_CTRL ActualPosition nodes on GVL cylinder instances
+	const QStringList sourceCandidates = {
+		"|var|CECC-D.Application.GVL.Marcer_Source_Cylinder.ActualPosition",
+		"|var|CECC-D.Application.GVL.Marcer_Source_Cylinder.diActualPosition",
+		"|var|CECC-D.Application.GVL.Marcer_Source_Cylinder.rActualPosition",
+		"|var|CECC-D.Application.GVL.g_Marcer_Source_Cylinder_ActualPosition"
+	};
+	const QStringList sinkCandidates = {
+		"|var|CECC-D.Application.GVL.Marcer_Sink_Cylinder.ActualPosition",
+		"|var|CECC-D.Application.GVL.Marcer_Sink_Cylinder.diActualPosition",
+		"|var|CECC-D.Application.GVL.Marcer_Sink_Cylinder.rActualPosition",
+		"|var|CECC-D.Application.GVL.g_Marcer_Sink_Cylinder_ActualPosition"
+	};
+
+	auto tryBindLiveNode = [this](const QStringList& candidates, UA_NodeId& targetNode, const QString& label) -> bool {
+		for (const QString& id : candidates) {
+			UA_NodeId candidate = createNodeId(id);
+			int val = 0;
+			if (readInt32Node(candidate, val, false)) {
+				UA_NodeId_clear(&targetNode);
+				targetNode = candidate; // transfer ownership
+				log(QString("Live %1 position node bound: %2 (initial=%3)").arg(label, id).arg(val));
+				return true;
+			}
+			UA_NodeId_clear(&candidate);
+		}
+		return false;
+	};
+
+	bool srcBound = tryBindLiveNode(sourceCandidates, mNode_Live_Source_ActualPosition, "Source");
+	bool sinkBound = tryBindLiveNode(sinkCandidates, mNode_Live_Sink_ActualPosition, "Sink");
+
+	// If direct candidates were not found, browse GVL.Marcer_Source_Cylinder / Sink_Cylinder once
+	if (!srcBound) {
+		const QStringList srcChildren = browseChildNodes("|var|CECC-D.Application.GVL.Marcer_Source_Cylinder");
+		for (const QString& childId : srcChildren) {
+			if (childId.contains("ActualPos", Qt::CaseInsensitive) || childId.contains("ActPos", Qt::CaseInsensitive)) {
+				if (tryBindLiveNode({childId}, mNode_Live_Source_ActualPosition, "Source")) {
+					srcBound = true;
+					break;
+				}
+			}
+		}
+		if (!srcBound) {
+			if (!srcChildren.isEmpty()) {
+				log(QString("NOTE: GVL.Marcer_Source_Cylinder does not export ActualPosition (exported sub-nodes: %1). Using MakeSurface snapshot.")
+					.arg(srcChildren.join(", ")));
+			} else {
+				log("NOTE: GVL.Marcer_Source_Cylinder.ActualPosition is not exported in CODESYS Symbol Configuration; using MakeSurface.Marcer_Source_Cylinder_ActualPosition.");
+			}
+		}
+	}
+
+	if (!sinkBound) {
+		const QStringList sinkChildren = browseChildNodes("|var|CECC-D.Application.GVL.Marcer_Sink_Cylinder");
+		for (const QString& childId : sinkChildren) {
+			if (childId.contains("ActualPos", Qt::CaseInsensitive) || childId.contains("ActPos", Qt::CaseInsensitive)) {
+				if (tryBindLiveNode({childId}, mNode_Live_Sink_ActualPosition, "Sink")) {
+					sinkBound = true;
+					break;
+				}
+			}
+		}
+		if (!sinkBound && !srcBound) {
+			log("TIP: Enable GVL.Marcer_Source_Cylinder.ActualPosition and GVL.Marcer_Sink_Cylinder.ActualPosition in CODESYS Symbol Configuration for continuous in-motion position feedback.");
+		}
+	}
+
+	mLiveSourcePosSupported.store(srcBound);
+	mLiveSinkPosSupported.store(sinkBound);
+
+	// 2. Probe optional HomingValid nodes once so readData() skips 3 failed reads per cycle if unexported
+	bool h1 = false, h2 = false, h3 = false;
+	const bool homingOk =
+		readBoolNode(mNode_Source_HomingValid, h1, false) &&
+		readBoolNode(mNode_Sink_HomingValid, h2, false) &&
+		readBoolNode(mNode_Sweeper_HomingValid, h3, false);
+	mHomingNodesSupported.store(homingOk);
 }
 
 void OPCServerManagerUA::browseAddressSpace() {

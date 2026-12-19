@@ -18,11 +18,15 @@ class ProcessController;
 class SLMWorkerManager;
 
 // Forward declarations - UI
+class QCloseEvent;
 class QPushButton;
 class QTextEdit;
 class QLCDNumber;
 class QDoubleSpinBox;
 class QLabel;
+class QSplitter;
+class QProgressBar;
+class QScrollArea;
 
 class MainWindow : public QMainWindow {
     Q_OBJECT
@@ -30,6 +34,9 @@ class MainWindow : public QMainWindow {
 public:
     explicit MainWindow(QWidget *parent = nullptr);
     ~MainWindow();
+
+protected:
+    void closeEvent(QCloseEvent* event) override;
 
 signals:
     void startScanProcess(const QString& marcPath);
@@ -57,6 +64,7 @@ private slots:
     void onProcessStateChanged(int state);
     void onScanProcessStatusMessage(const QString& msg);
     void onScanProcessProgress(size_t processed, size_t total);
+    void onLayerInfoUpdated(uint32_t layerNumber, uint32_t totalLayers, float layerHeightMm, float layerThicknessMm);
     void onScanProcessFinished();
     void onScanProcessError(const QString& err);
 
@@ -80,6 +88,7 @@ private slots:
     void onRunInitialize();
     void onRunStart();  // Start process (streaming MARC)
     void onRunPause();
+    void onRunResume(); // Resume/restart process cleanly after pause
     void onRunStop();
     void onRunEmergencyStop();
     
@@ -97,35 +106,47 @@ private:
     void setupMenuBar();
     void connectControllerSignals();  // Wire controllers to UI
     void updateProjectExplorer();     // Update project tree view
+    void shutdownAllResources();      // Idempotent graceful teardown for Exit / closeEvent
+    void appendLog(const QString& message);
     
     // Helper for cylinder position updates
     void updateDisplaysFromOPCData(const OPCServerManagerUA::OPCData& data);
 
     // UI Components
+    QSplitter* mainSplitter = nullptr;
+    QPushButton* toggleProjectExplorerBtn = nullptr;
     QPushButton* InitOPC;
     QPushButton* InitScanner;
     QPushButton* StartUP;
     QPushButton* Test_Slm_process;
     QPushButton* Prep_Powder_Fill;
-    QPushButton* Lay_Surface;
-    QPushButton* MakeBottomLayers;
+    // COMMENTED OUT: Outgoing manual surface / bottom layer buttons
+    // QPushButton* Lay_Surface;
+    // QPushButton* MakeBottomLayers;
     QPushButton* EmergencyStop;
     
     QTextEdit* textEdit;
+
+    // Active Build Layer Telemetry & SVG Scale
+    QLabel* currentLayerLabel = nullptr;
+    QLCDNumber* layerHeightDisplay = nullptr;
+    QLCDNumber* layerThicknessDisplay = nullptr;
+    QLabel* layerThicknessMmLabel = nullptr;
+    QProgressBar* buildProgressBar = nullptr;
+    QDoubleSpinBox* svgScaleSpinBox = nullptr;
     
-    // Scanner UI Controls
-    QDoubleSpinBox* laserPowerSpinBox;
-    QDoubleSpinBox* markSpeedSpinBox;
-    QDoubleSpinBox* jumpSpeedSpinBox;
-    QDoubleSpinBox* wobbleAmplitudeSpinBox;
-    QDoubleSpinBox* wobbleFrequencySpinBox;
-    QDoubleSpinBox* svgScaleSpinBox;
-    QPushButton* applyLaserPowerBtn;
-    QPushButton* applySpeedBtn;
-    QPushButton* enableWobbleBtn;
-    QLCDNumber* scannerStatusDisplay;
-    QLabel* scannerErrorLabel;
-    QPushButton* runDiagnosticsBtn;
+    // COMMENTED OUT: Outgoing Scanner Control UI Widgets
+    // QDoubleSpinBox* laserPowerSpinBox;
+    // QDoubleSpinBox* markSpeedSpinBox;
+    // QDoubleSpinBox* jumpSpeedSpinBox;
+    // QDoubleSpinBox* wobbleAmplitudeSpinBox;
+    // QDoubleSpinBox* wobbleFrequencySpinBox;
+    // QPushButton* applyLaserPowerBtn;
+    // QPushButton* applySpeedBtn;
+    // QPushButton* enableWobbleBtn;
+    // QLCDNumber* scannerStatusDisplay;
+    // QLabel* scannerErrorLabel;
+    // QPushButton* runDiagnosticsBtn;
     
     // ========== NEW: DUAL SLM PROCESS BUTTONS ==========
     QPushButton* testSLMProcessBtn;   // Test mode: synthetic, no OPC
@@ -143,9 +164,10 @@ private:
     QDoubleSpinBox* deltaSource;
     QDoubleSpinBox* deltaSink;
     QDoubleSpinBox* noOfStacks;
-    QDoubleSpinBox* deltaSource_BottomLayer;
-    QDoubleSpinBox* deltaSink_BottomLayer;
-    QDoubleSpinBox* noOfStacks_BottomLayer;
+    // COMMENTED OUT: Outgoing Bottom Layer Operation spinboxes
+    // QDoubleSpinBox* deltaSource_BottomLayer;
+    // QDoubleSpinBox* deltaSink_BottomLayer;
+    // QDoubleSpinBox* noOfStacks_BottomLayer;
 
     // Menu bar actions
     QAction* actionNew;
@@ -162,10 +184,12 @@ private:
     QAction* actionFullScreen;
     QAction* actionStatusBar;
     QAction* actionExpandLog;
+    QAction* actionProjectExplorer = nullptr;
     
     QAction* actionInitialize;
     QAction* actionStart;
     QAction* actionPause;
+    QAction* actionResume = nullptr;
     QAction* actionStop;
     QAction* actionEmergencyStop;
     
@@ -193,6 +217,9 @@ private:
     // UI State variables only
     bool isFullScreen = false;
     bool isStatusBarVisible = true;
+    bool isLogExpanded = false;
+    bool mExitConfirmed = false;
+    bool mIsShuttingDown = false;
 };
 
 #endif // MAINWINDOW_H

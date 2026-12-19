@@ -1,4 +1,5 @@
 #include "scannercontroller.h"
+#include "logformatter.h"
 #include <QTextEdit>
 #include <QLCDNumber>
 #include <QLabel>
@@ -41,7 +42,7 @@ ScannerController::~ScannerController() {
 
 void ScannerController::log(const QString& message) {
     if (mLogWidget) {
-        mLogWidget->append(message);
+        LogFormatter::append(mLogWidget, message);
     }
     emit statusMessage(message);
 }
