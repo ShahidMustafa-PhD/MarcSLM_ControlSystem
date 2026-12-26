@@ -242,6 +242,45 @@ else()
     set(RTC5_DLL "${RTC5_LIB_DIR}/RTC5DLL.dll")
 endif()
 
+# ---------------------------
+# BUILD STANDALONE RTC5 DEMO3 CONSOLE EXECUTABLE (Demo3.exe)
+# ---------------------------
+add_executable(Demo3
+    scanner/Demo3.cpp
+    ${RTC5_INCLUDE_DIR}/RTC5expl.c
+)
+
+set_target_properties(Demo3 PROPERTIES
+    OUTPUT_NAME "Demo3"
+    RUNTIME_OUTPUT_DIRECTORY "${INSTALL_DIR}"
+    AUTOMOC OFF
+    AUTOUIC OFF
+    AUTORCC OFF
+)
+
+target_include_directories(Demo3 PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}/scanner
+    ${RTC5_INCLUDE_DIR}
+)
+
+target_link_libraries(Demo3 PRIVATE
+    ${RTC5_LIBRARY}
+)
+
+if(MSVC)
+    # Demo3.cpp uses legacy 'void __cdecl main(void*, void*)' and POSIX kbhit()/getch()
+    target_compile_options(Demo3 PRIVATE /permissive)
+    target_compile_definitions(Demo3 PRIVATE _CRT_NONSTDC_NO_DEPRECATE _CRT_SECURE_NO_WARNINGS)
+endif()
+
+add_custom_command(TARGET Demo3 POST_BUILD
+    COMMAND ${CMAKE_COMMAND} -E copy_if_different "${RTC5_DLL}" "${INSTALL_DIR}"
+    COMMAND ${CMAKE_COMMAND} -E copy_if_different "${RTC5_LIB_DIR}/RTC5Dat.dat" "${INSTALL_DIR}"
+    COMMAND ${CMAKE_COMMAND} -E copy_if_different "${RTC5_LIB_DIR}/RTC5Out.out" "${INSTALL_DIR}"
+    COMMAND ${CMAKE_COMMAND} -E copy_if_different "${RTC5_LIB_DIR}/RTC5RBF.rbf" "${INSTALL_DIR}"
+    COMMENT "Copying RTC5 runtime files alongside Demo3.exe in install directory"
+)
+
 add_custom_command(TARGET MarcControl POST_BUILD
     COMMAND ${CMAKE_COMMAND} -E copy_if_different
         "${RTC5_DLL}"
@@ -253,7 +292,13 @@ add_custom_command(TARGET MarcControl POST_BUILD
     COMMAND ${CMAKE_COMMAND} -E copy_if_different
         "${RTC5_LIB_DIR}/RTC5Dat.dat"
         "${INSTALL_DIR}"
-    COMMENT "Copying RTC5 data files to install directory"
+    COMMAND ${CMAKE_COMMAND} -E copy_if_different
+        "${RTC5_LIB_DIR}/RTC5Out.out"
+        "${INSTALL_DIR}"
+    COMMAND ${CMAKE_COMMAND} -E copy_if_different
+        "${RTC5_LIB_DIR}/RTC5RBF.rbf"
+        "${INSTALL_DIR}"
+    COMMENT "Copying RTC5 firmware and data files (RTC5Dat.dat, RTC5Out.out, RTC5RBF.rbf) to install directory"
 )
 
 # ---------------------------
