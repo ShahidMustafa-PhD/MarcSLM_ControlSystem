@@ -1,0 +1,89 @@
+# ============================================================================
+# .clineignore - keep AI-agent context focused on real source code
+# Syntax is the same as .gitignore (paths relative to the workspace root).
+# ============================================================================
+
+# --- Visual Studio / editor state (thousands of files, incl. CopilotSnapshots) ---
+.vs/
+.vscode/
+.idea/
+*.VC.db
+*.VC.opendb
+*.suo
+*.user
+
+# --- Build trees and generated artifacts (never a source of truth) ---
+build/
+build-*/
+out/
+install/
+cmake-build-*/
+CMakeFiles/
+CMakeCache.txt
+cmake_install.cmake
+CMakeUserPresets.json
+compile_commands.json
+build.ninja
+.ninja_deps
+.ninja_log
+*_autogen/
+moc_*.cpp
+moc_*.h
+ui_*.h
+qrc_*.cpp
+VSInheritEnvironments.txt
+.cache/
+
+# --- Compiled / binary files ---
+*.o
+*.obj
+*.exe
+*.dll
+*.lib
+*.pdb
+*.ilk
+*.exp
+*.dmp
+
+# --- Local runtime data, slice files and generated output ---
+Models/
+DemoFiles/
+Femure_Build/
+Untitled_Build/
+Untitled_Build2/
+newproject/
+svgOutput/
+*.marc
+*.build
+*.backup
+*.log
+*.tmp
+*.svg
+
+# --- SCANLAB vendor SDK: bulky artifacts and non-C/C++ wrappers ---
+RTC5 Files/RTC5DLL_551.zip
+RTC5 Files/RTC5Wrap.cs
+RTC5 Files/RTC5Import.pas
+RTC5 Files/RTC5impl.h
+RTC5 Files/RTC5impl.hpp
+RTC5 Files/RTC5Out.out
+RTC5 Files/RTC5Dat.dat
+RTC5 Files/RTC5RBF.rbf
+RTC5 Files/*.lib
+scanner/RTC5DLL.lib
+
+# --- Vendored third-party headers: do not let the agent read or rewrite them ---
+io/nlohmann/
+
+# --- Certificates / key material (open62541 creates a local pki/ store) ---
+pki/
+*.pem
+*.key
+*.crt
+*.cer
+*.der
+*.pfx
+*.p12
+
+# --- Large or stale documentation (source code wins over these) ---
+OPCUAServer/*.md

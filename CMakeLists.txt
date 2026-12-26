@@ -107,6 +107,16 @@ add_library(MarcControl SHARED
     launcher/mainwindow.h
     launcher/ProjectManager.cpp
     launcher/ProjectManager.h
+    launcher/RibbonBar.cpp
+    launcher/RibbonBar.h
+    launcher/RibbonIcons.cpp
+    launcher/RibbonIcons.h
+    launcher/SimViewport3D.cpp
+    launcher/SimViewport3D.h
+    launcher/SimTelemetryHud.cpp
+    launcher/SimTelemetryHud.h
+    launcher/ThermalLegendWidget.cpp
+    launcher/ThermalLegendWidget.h
     
     # Controllers
     controllers/opccontroller.cpp
@@ -119,6 +129,14 @@ add_library(MarcControl SHARED
     controllers/scanstreamingmanager.h
     controllers/slm_worker_manager.cpp
     controllers/slm_worker_manager.h
+    controllers/simulationmanager.cpp
+    controllers/simulationmanager.h
+    controllers/simlayercompiler.cpp
+    controllers/simlayercompiler.h
+    controllers/simplaybackcontroller.cpp
+    controllers/simplaybackcontroller.h
+    controllers/structuredlogbuffer.cpp
+    controllers/structuredlogbuffer.h
     
     # I/O
     io/readSlices.cpp
@@ -133,6 +151,15 @@ add_library(MarcControl SHARED
     io/buildstyle.h
     io/rtccommandblock.cpp
     io/rtccommandblock.h
+    io/MarcFormatV2.cpp
+    io/MarcFormatV2.hpp
+    io/marcformatdispatch.cpp
+    io/marcformatdispatch.h
+    io/marcv2jobvalidator.cpp
+    io/marcv2jobvalidator.h
+    io/marcv2svg.cpp
+    io/marcv2svg.h
+    io/thermalsegmentpalette.h
     
     # OPC UA Library (merged into DLL) - replaces OPC DA
     opcserver/opcserverua.cpp

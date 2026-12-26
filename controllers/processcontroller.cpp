@@ -28,9 +28,14 @@ ProcessController::ProcessController(OPCController* opcCtrl,
     connect(mOPCController, &OPCController::dataUpdated,
             this, &ProcessController::onOPCDataUpdated);
     
-    // Connect scanner layer completion
-    connect(mScannerController, &ScannerController::layerCompleted,
-            this, &ProcessController::onScannerLayerCompleted);
+    // Connect scanner layer completion & isolated pilot test completion
+    if (mScannerController) {
+        connect(mScannerController, &ScannerController::layerCompleted,
+                this, &ProcessController::onScannerLayerCompleted);
+        connect(mScannerController, &ScannerController::pilotTestFinished,
+                this, &ProcessController::onScannerTestFinished,
+                Qt::QueuedConnection);
+    }
     
     // Setup timer
     mTimer.setInterval(mPollingInterval);
@@ -173,8 +178,12 @@ void ProcessController::resumeProcess() {
 }
 
 void ProcessController::stopProcess() {
+    const bool pilotTestRunning =
+        mIsScannerTestActive || (mScannerController && mScannerController->isPilotTestRunning());
+
     const bool hasActiveResources =
         (mState != Idle) ||
+        pilotTestRunning ||
         (mScanManager && mScanManager->isRunning()) ||
         (mSLMWorkerManager != nullptr) ||
         (mOPCController && mOPCController->isInitialized()) ||
@@ -185,11 +194,32 @@ void ProcessController::stopProcess() {
         return;
     }
 
+    // Isolated fast-path: if ONLY the standalone Scanner Test is running (no production build active),
+    // stop and release ONLY the RTC5 scanner test without disturbing any manual OPC connection.
+    if (pilotTestRunning && (!mScanManager || !mScanManager->isRunning()) && !mSLMWorkerManager) {
+        log("- Stopping Scanner Test and releasing RTC5 scanner resources...");
+        setState(Stopping);
+        if (mScannerController) {
+            mScannerController->stopPilotSquareTest();
+        }
+        mIsScannerTestActive = false;
+        setState(Idle);
+        log("- Scanner Test stopped and all RTC5 scanner resources released cleanly");
+        emit processStopped();
+        return;
+    }
+
     log("- Stopping process and releasing all acquired hardware/thread resources...");
     mTimer.stop();
     if (mState != Idle && mState != EmergencyStopped) {
         setState(Stopping);
     }
+
+    // 0. Stop isolated Scanner Test worker if active
+    if (mScannerController) {
+        mScannerController->stopPilotSquareTest();
+    }
+    mIsScannerTestActive = false;
 
     // 1. Stop and join producer/consumer streaming threads FIRST (releases RTC5 scanner in consumer thread)
     if (mScanManager) {
@@ -250,7 +280,12 @@ void ProcessController::emergencyStop() {
         mOPCController->writeEmergencyStop();
     }
 
-    // 2. Immediately abort laser list execution, disable laser, shut down RTC5, and join streaming threads
+    // 2. Immediately abort laser list execution, disable laser, shut down RTC5, and join streaming/test threads
+    if (mScannerController) {
+        mScannerController->stopPilotSquareTest();
+    }
+    mIsScannerTestActive = false;
+
     if (mScanManager) {
         mScanManager->emergencyStop();
         mScanManager->setOPCManager(nullptr);
@@ -718,6 +753,65 @@ void ProcessController::shutdownOPCWorker(bool resumeLocalOPC) {
     // Only resume local OPCController background polling when requested (not on full Stop/E-Stop/Exit)
     if (resumeLocalOPC && mOPCController && mOPCController->isInitialized()) {
         mOPCController->startPolling(250);
+    }
+}
+
+// ========== ISOLATED PILOT-MODE SCANNER TEST (NO OPC, NO MARC) ==========
+void ProcessController::startScannerTest(int repeatCount,
+                                         double squareSizeMm,
+                                         double markSpeedMmPerSec,
+                                         int pilotBeamMode,
+                                         unsigned int laserMode,
+                                         unsigned int laserControl) {
+    if (mState == Starting || mState == Running || mState == Pausing || mState == Paused || mState == Stopping) {
+        log("- Cannot start Scanner Test while another process is active or paused");
+        return;
+    }
+    if ((mScanManager && mScanManager->isRunning()) || mIsScannerTestActive) {
+        log("- Cannot start Scanner Test while scanner is already in use");
+        return;
+    }
+    if (!mScannerController) {
+        log("-- ERROR: ScannerController not initialized");
+        emit error("ScannerController is not available");
+        return;
+    }
+
+    ScannerController::PilotTestOptions opts;
+    opts.repeatCount       = repeatCount;
+    opts.squareSizeMm      = squareSizeMm;
+    opts.markSpeedMmPerSec = markSpeedMmPerSec;
+    opts.pilotMode         = static_cast<ScannerController::PilotBeamMode>(pilotBeamMode);
+    opts.laserMode         = laserMode;
+    opts.laserControl      = laserControl;
+
+    if (mScannerController->startPilotSquareTest(opts)) {
+        mIsScannerTestActive = true;
+        setState(Running);
+        emit processStarted();
+    } else {
+        mIsScannerTestActive = false;
+        log("-- Failed to start Scanner Test");
+        emit error("Failed to start Scanner Test (check System Log for details)");
+    }
+}
+
+void ProcessController::onScannerTestFinished(bool success, const QString& summary) {
+    Q_UNUSED(success);
+    Q_UNUSED(summary);
+
+    // Reap the finished worker thread cleanly so no joinable thread remains
+    if (mScannerController) {
+        mScannerController->stopPilotSquareTest();
+    }
+    mIsScannerTestActive = false;
+
+    // Only transition ProcessController back to Idle if no production MARC stream is active
+    if (!mScanManager || !mScanManager->isRunning()) {
+        if (mState == Running || mState == Stopping) {
+            setState(Idle);
+            emit processStopped();
+        }
     }
 }
 

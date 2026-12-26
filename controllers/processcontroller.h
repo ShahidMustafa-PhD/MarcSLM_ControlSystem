@@ -94,6 +94,18 @@ public:
     // - No worker threads needed
     // - Direct ScanStreamingManager::startTestProcess
     void startTestSLMProcess(float layerThickness, size_t layerCount);
+
+    // Isolated Pilot-Mode Scanner Test:
+    // - Acquires ONLY the RTC5 scanner on a dedicated test thread (NO OPC, NO ScanStreamingManager)
+    // - Marks a continuous square repeatCount times at 0 W pilot power and low mark speed
+    // - Releases all RTC5 resources upon completion or stop
+    void startScannerTest(int repeatCount,
+                          double squareSizeMm,
+                          double markSpeedMmPerSec,
+                          int pilotBeamMode = 0,
+                          unsigned int laserMode = 1,
+                          unsigned int laserControl = 0x18);
+    bool isScannerTestActive() const { return mIsScannerTestActive; }
     
     // State queries
     ProcessState state() const { return mState; }
@@ -142,6 +154,9 @@ private slots:
     // Called when production streaming encounters error
     void onScanProcessError(const QString& message);
 
+    // Called when isolated pilot-mode Scanner Test finishes
+    void onScannerTestFinished(bool success, const QString& summary);
+
 private:
     OPCController* mOPCController;
     ScannerController* mScannerController;
@@ -161,6 +176,7 @@ private:
     int mCompletedLayers = 0;
     int mTotalLayers = 0;
     size_t mStartLayerIndex = 0;
+    bool mIsScannerTestActive = false;
     QString mMarcFilePath;  // NEW: stores MARC path during startProductionSLMProcess
     QString mConfigJsonPath;  // NEW: stores JSON config path during startProductionSLMProcess
     

@@ -39,7 +39,26 @@ public:
     bool performLayerScanningTest();
 
     // Isolated Pilot-Mode Scanner Test (acquires RTC5 on worker thread, marks N squares at low speed, releases all resources)
-    bool startPilotSquareTest(int repeatCount, double squareSizeMm, double markSpeedBitsPerMs);
+    enum class PilotBeamMode {
+        LaserPinOut1_2_GateOff = 0, // set_laser_pin_out(0x03) ON + disable_laser() + DA1=0 (RTC5 Laser Connector PinOut 1 & 2)
+        GateOff_ExternalGuide  = 1, // disable_laser() + set_laser_pin_out(0) + DA1=0 (keeps external guide beam unblanked)
+        LaserPinOut1_GateOff   = 2, // set_laser_pin_out(0x01) ON + disable_laser() + DA1=0 (RTC5 Laser Connector PinOut 1)
+        LaserPinOut2_GateOff   = 3, // set_laser_pin_out(0x02) ON + disable_laser() + DA1=0 (RTC5 Laser Connector PinOut 2)
+        DigitalIO_Bit0_1       = 4, // write_io_port_mask(0x0003, 0x0003) + disable_laser() + DA1=0 (Extension 1 Digital Out 0 & 1)
+        GateOn_ZeroPower       = 5  // enable_laser() + write_da_x_list(1, 0) + DA1=0 (LASERON gate active at 0 W power)
+    };
+
+    struct PilotTestOptions {
+        int repeatCount = 5;
+        double squareSizeMm = 30.0;
+        double markSpeedMmPerSec = 25.0; // Physical build-plate speed in mm/s
+        PilotBeamMode pilotMode = PilotBeamMode::LaserPinOut1_2_GateOff;
+        UINT laserMode = 1;              // RTC5 set_laser_mode: 1=YAG1, 4=Fiber/CW Mode 4, 6=Fiber Mode 6
+        UINT laserControl = 0x18;        // RTC5 set_laser_control: 0x18=Active-LOW (Bits 3&4), 0x00=Active-HIGH
+    };
+
+    bool startPilotSquareTest(const PilotTestOptions& opts);
+    bool startPilotSquareTest(int repeatCount, double squareSizeMm, double markSpeedMmPerSec);
     void stopPilotSquareTest();
     bool isPilotTestRunning() const { return mPilotTestRunning.load(); }
     
@@ -78,7 +97,7 @@ private:
     std::mutex mPilotTestMutex;
     std::atomic<bool> mPilotTestRunning{false};
     std::atomic<bool> mPilotAbortRequested{false};
-    void pilotSquareWorkerFunc(int repeatCount, double squareSizeMm, double markSpeedBitsPerMs);
+    void pilotSquareWorkerFunc(PilotTestOptions opts);
     
     static constexpr int MAX_PILOT_LAYERS = 20;
     

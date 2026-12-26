@@ -6,6 +6,7 @@
 #include "mainwindow.h"
 #include "ProjectManager.h"
 #include <QApplication>
+#include <QSurfaceFormat>
 #include <QString>
 #include <QDebug>
 
@@ -34,6 +35,16 @@ extern "C" {
  */
 MARCCONTROL_API int runApplication(int argc, char* argv[]) {
     try {
+        // Configure default OpenGL 3.3 Core + 4x MSAA format for 3D simulation viewport
+        QSurfaceFormat glFmt;
+        glFmt.setRenderableType(QSurfaceFormat::OpenGL);
+        glFmt.setVersion(3, 3);
+        glFmt.setProfile(QSurfaceFormat::CoreProfile);
+        glFmt.setDepthBufferSize(24);
+        glFmt.setSamples(4);
+        glFmt.setSwapBehavior(QSurfaceFormat::DoubleBuffer);
+        QSurfaceFormat::setDefaultFormat(glFmt);
+
         // Create QApplication instance
         g_app = new QApplication(argc, argv);
         g_app->setApplicationName("MarcSLM Control System");

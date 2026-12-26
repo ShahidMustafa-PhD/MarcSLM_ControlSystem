@@ -13,6 +13,9 @@
 #include <QJsonArray>
 #include <QSettings>
 
+#include "io/marcformatdispatch.h"
+#include "io/MarcFormatV2.hpp"
+
 ProjectManager::ProjectManager(QWidget* parentWidget)
     : QObject(parentWidget), m_parentWidget(parentWidget) {}
 
@@ -211,14 +214,23 @@ bool ProjectManager::copyIntoProject(const QString& srcFile, const QString& subD
 }
 
 bool ProjectManager::validateMarc(const QString& path, QString& error) const {
-    QFile f(path);
-    if (!f.open(QIODevice::ReadOnly)) { error = "Cannot open MARC file"; return false; }
-    QByteArray header = f.read(16);
-    f.close();
-    if (header.size() < 4) { error = "MARC header too small"; return false; }
-    if (!(header[0] == 'M' && header[1] == 'A' && header[2] == 'R' && header[3] == 'C')) {
-        error = "Invalid MARC magic header"; return false;
+    const marc::MarcFormatDetection d = marc::detectMarcFormat(path.toStdWString());
+    if (d.kind == marc::MarcFormatKind::Unknown) {
+        error = QString::fromStdString(d.error.empty() ? "Invalid MARC file" : d.error);
+        return false;
     }
+
+    // For .marc v2, additionally verify the header CRC32 (fast path; does not
+    // scan layer payloads). Full referential-integrity validation runs at
+    // build-start in Simulation Mode / production startProcessV2.
+    if (d.kind == marc::MarcFormatKind::V2) {
+        Marc::MarcV2Reader reader;
+        if (!reader.open(path.toStdString(), /*verifyFullFileCrc=*/false)) {
+            error = QString::fromStdString(reader.lastError());
+            return false;
+        }
+    }
+
     return true;
 }
 

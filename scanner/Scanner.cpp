@@ -210,59 +210,63 @@ bool Scanner::initialize(const Config& config) {
 }
 
 bool Scanner::initializeRTC5() {
-    // ? CRITICAL: Verify we're on the owner thread
+    // CRITICAL: Verify we're on the owner thread
     assertOwnerThread();
 
     try {
         logMessage("Initializing the RTC5 DLL");
 
         UINT ErrorCode = init_rtc5_dll();
-        if (ErrorCode) {
-            UINT RTC5CountCards = rtc5_count_cards();
+        if (ErrorCode != 0U) {
+            logMessage("init_rtc5_dll() returned code: " + std::to_string(ErrorCode));
+            const UINT RTC5CountCards = rtc5_count_cards();
             logMessage("RTC5 cards detected: " + std::to_string(RTC5CountCards));
 
-            if (RTC5CountCards) {
-                UINT AccError = 0;
-                for (UINT i = 1; i <= RTC5CountCards; i++) {
-                    UINT Error = n_get_last_error(i);
-                    if (Error != 0) {
-                        AccError |= Error;
-                        logMessage("Card no. " + std::to_string(i) + ": Error " + std::to_string(Error));
-                        n_reset_error(i, Error);
+            if (RTC5CountCards == 0U) {
+                logMessage("ERROR: No RTC5 cards detected (init_rtc5_dll error " + std::to_string(ErrorCode) + ")");
+                return false;
+            }
+
+            UINT unrecoverableError = 0U;
+            for (UINT i = 1U; i <= RTC5CountCards; i++) {
+                const UINT cardErr = n_get_last_error(i);
+                if (cardErr != 0U) {
+                    logMessage("Card no. " + std::to_string(i) + ": diagnostic code " + std::to_string(cardErr));
+                    n_reset_error(i, cardErr);
+                    // Bit 256 (RTC5_VERSION_MISMATCH) is recoverable via n_load_program_file below
+                    if ((cardErr & ~256U) != 0U) {
+                        unrecoverableError |= (cardErr & ~256U);
                     }
                 }
-                if (AccError) {
-                    logMessage("Errors detected on cards, terminating");
+            }
+            if (unrecoverableError != 0U) {
+                logMessage("WARNING: Non-zero card error bits cleared (" + std::to_string(unrecoverableError) + "), attempting card selection...");
+            }
+        }
+
+        // Always explicitly select the target card (even when init_rtc5_dll returned non-zero warning/mismatch)
+        UINT selected = select_rtc(mConfig.cardNumber);
+        if (selected != mConfig.cardNumber) {
+            ErrorCode = n_get_last_error(mConfig.cardNumber);
+            logMessage("select_rtc(" + std::to_string(mConfig.cardNumber) + ") returned "
+                       + std::to_string(selected) + ", card error=" + std::to_string(ErrorCode));
+            if (ErrorCode & 256U) {  // RTC5_VERSION_MISMATCH
+                n_reset_error(mConfig.cardNumber, ErrorCode);
+                ErrorCode = n_load_program_file(mConfig.cardNumber, 0);
+                if (ErrorCode != 0U) {
+                    logMessage("ERROR: n_load_program_file failed on version mismatch: code " + std::to_string(ErrorCode));
                     return false;
                 }
+                selected = select_rtc(mConfig.cardNumber);
             }
-            else {
-                logMessage("Initializing the DLL: Error " + std::to_string(ErrorCode));
+
+            if (selected != mConfig.cardNumber) {
+                logMessage("ERROR: No access to RTC5 card no. " + std::to_string(mConfig.cardNumber));
                 return false;
             }
         }
-        else {
-            // init_rtc5_dll succeeded
-            UINT selected = select_rtc(mConfig.cardNumber);
-            if (selected != mConfig.cardNumber) {
-                ErrorCode = n_get_last_error(mConfig.cardNumber);
-                if (ErrorCode & 256) {  // RTC5_VERSION_MISMATCH
-                    ErrorCode = n_load_program_file(mConfig.cardNumber, 0);
-                    if (ErrorCode) {
-                        logMessage("No access to card no. " + std::to_string(mConfig.cardNumber));
-                        return false;
-                    }
-                    else {
-                        select_rtc(mConfig.cardNumber);
-                    }
-                }
-                else {
-                    logMessage("No access to card no. " + std::to_string(mConfig.cardNumber));
-                    return false;
-                }
-            }
-        }
 
+        logMessage("Selected RTC5 card no. " + std::to_string(mConfig.cardNumber));
         stop_execution();
         return true;
     }
@@ -278,31 +282,42 @@ bool Scanner::loadFiles() {
     try {
         stop_execution();
 
-        logMessage("Loading program file...");
+        logMessage("Loading RTC5 DSP/FPGA program file (RTC5Out.out / RTC5RBF.rbf / RTC5Dat.dat)...");
         UINT errorCode = load_program_file(0);
-        if (errorCode) {
+        if (errorCode != 0U) {
+            // Fallback: try executable directory if CWD differs from application directory
+            char exePath[MAX_PATH] = {0};
+            if (GetModuleFileNameA(NULL, exePath, MAX_PATH) > 0) {
+                std::filesystem::path exeDir = std::filesystem::path(exePath).parent_path();
+                const std::string dirStr = exeDir.string();
+                logMessage("CWD load_program_file(0) returned " + std::to_string(errorCode)
+                           + "; retrying from exe directory: " + dirStr);
+                errorCode = load_program_file(dirStr.c_str());
+            }
+        }
+        if (errorCode != 0U) {
             char msg[128];
-            sprintf_s(msg, "Program file loading error: %d", errorCode);
+            sprintf_s(msg, "Program file loading error: %u", errorCode);
             logMessage(msg);
             return false;
         }
         logMessage("Program file loaded successfully");
 
-        logMessage("Loading correction file...");
+        logMessage("Loading 2D 1:1 correction table (load_correction_file(0, 1, 2))...");
         errorCode = load_correction_file(0, 1, 2);
-        if (errorCode) {
+        if (errorCode != 0U) {
             char msg[128];
-            sprintf_s(msg, "Correction file loading error: %d", errorCode);
+            sprintf_s(msg, "Correction file loading error: %u", errorCode);
             logMessage(msg);
             return false;
         }
-        logMessage("Correction file loaded successfully");
+        logMessage("Correction table #1 initialized (1:1)");
 
         select_cor_table(1, 0);
-        logMessage("Correction table selected");
+        logMessage("Correction table #1 selected on primary scan head connector");
 
-        reset_error(-1);
-        logMessage("Previous errors cleared");
+        reset_error(UINT_MAX);
+        logMessage("Previous RTC5 error flags cleared");
 
         return true;
     }
@@ -709,6 +724,20 @@ UINT Scanner::getInputPointer() {
     }
     catch (const std::exception& e) {
         logMessage(std::string("Exception in getInputPointer: ") + e.what());
+        return 0;
+    }
+}
+
+UINT Scanner::getListSpace() {
+    try {
+        std::lock_guard<std::mutex> lock(mMutex);
+        if (mIsInitialized && mOwnerThreadSet && mOwnerThread == std::this_thread::get_id() && get_list_space) {
+            return get_list_space();
+        }
+        return 0;
+    }
+    catch (const std::exception& e) {
+        logMessage(std::string("Exception in getListSpace: ") + e.what());
         return 0;
     }
 }
@@ -1164,15 +1193,28 @@ void Scanner::terminateDLL() {
     }
 }
 bool Scanner::prepareListForLayer() {
-    // This function is now simplified as the list management is more direct.
-    // The primary role is to open the list for writing.
     if (!mIsInitialized) {
         logMessage("ERROR: Cannot prepare list - scanner not initialized");
         return false;
     }
 
-    set_start_list(1);
-    return checkRTC5Error("set_start_list");
+    assertOwnerThread();
+
+    // SCANLAB RTC5 single-list standard (Demo1.cpp / Demo3.cpp / Demo5.cpp):
+    // Wait until List 1 is not busy and open List 1 at position 0 (executes set_start_list_pos(1, 0)).
+    const auto startWait = std::chrono::steady_clock::now();
+    while (!load_list(1U, 0U)) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(2));
+        const auto elapsedMs = std::chrono::duration_cast<std::chrono::milliseconds>(
+            std::chrono::steady_clock::now() - startWait).count();
+        if (elapsedMs > 5000) {
+            logMessage("ERROR: load_list(1, 0) timed out (List 1 still busy)");
+            return false;
+        }
+    }
+
+    mListLevel = 0;
+    return checkRTC5Error("load_list(1, 0)");
 }
 bool Scanner::waitForListCompletion(UINT timeoutMs, const std::atomic<bool>* abortFlag) {
     //std::lock_guard<std::mutex> lock(mMutex);

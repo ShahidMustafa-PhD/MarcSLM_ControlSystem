@@ -4,7 +4,18 @@
 *.VC.opendb
 *.user
 *.suo
+*.vsp
+*.psess
 CMakeSettings.json.user
+.vscode/*
+!.vscode/settings.json
+!.vscode/extensions.json
+!.vscode/tasks.json
+.idea/
+*.iml
+.cache/
+compile_commands.json
+CMakeUserPresets.json
 
 # Build folders & CMake/Ninja artifacts
 build/
@@ -17,19 +28,31 @@ CMakeCache.txt
 cmake_install.cmake
 Makefile
 build.ninja
+*.ninja
 .ninja_deps
 .ninja_log
 VSInheritEnvironments.txt
 *_autogen/
+cmake-build-*/
 
 # Compiled binaries & intermediates (keep required vendor .lib in RTC5 Files/)
 *.o
 *.obj
 *.exe
 *.dll
+*.lib
+!RTC5 Files/*.lib
+!scanner/RTC5DLL.lib
 *.pdb
 *.ilk
 *.exp
+*.dmp
+*.mdmp
+*.ipdb
+*.iobj
+*.tlog
+*.lastbuildstate
+*.recipe
 
 # Runtime project data, slice files, and generated outputs
 Femure_Build/
@@ -41,12 +64,35 @@ svgOutput/
 *.marc
 *.build
 *.backup
+# Legacy SCANLAB sample programs + prebuilt binaries (not part of the CMake build).
+# Delete this line if you want them under version control.
+DemoFiles/
 
 # Qt / IDE files
 *.pro.user
 .moc/
 .rcc/
 *.autosave
+moc_*.cpp
+moc_*.h
+ui_*.h
+qrc_*.cpp
+mocs_compilation.cpp
+*~
+
+# Certificates & key material (open62541 creates a local pki/ store)
+pki/
+*.pem
+*.key
+*.crt
+*.cer
+*.der
+*.pfx
+*.p12
+*.jks
+.env
+.env.*
+!.env.example
 
 # Logs and temp files
 *.log
