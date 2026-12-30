@@ -35,14 +35,16 @@ VSInheritEnvironments.txt
 *_autogen/
 cmake-build-*/
 
-# Compiled binaries & intermediates (keep required vendor .lib in RTC5 Files/)
+# Compiled binaries & intermediates
 *.o
 *.obj
 *.exe
 *.dll
 *.lib
-!RTC5 Files/*.lib
 !scanner/RTC5DLL.lib
+
+# Vendor RTC5 SDK folder (excluded from repo)
+RTC5 Files/
 *.pdb
 *.ilk
 *.exp

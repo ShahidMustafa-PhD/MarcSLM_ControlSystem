@@ -40,8 +40,9 @@ endif()
 # ---------------------------
 # Main Executable Installation
 # ---------------------------
-install(TARGETS MarcSLM_ControlSystem
+install(TARGETS MarcSLM_Launcher MarcControl
     RUNTIME DESTINATION ${MARCSLM_INSTALL_BIN_DIR}
+    LIBRARY DESTINATION ${MARCSLM_INSTALL_LIB_DIR}
     COMPONENT runtime
 )
 
@@ -65,36 +66,67 @@ install(FILES "${RTC5_LIB_DIR}/RTC5Dat.dat"
     COMPONENT data
 )
 
-# Qt Core Libraries
+# Qt6 Core Libraries (resolved from imported CMake targets, no hard-coded paths)
 install(FILES
-    "${QT_LIB_DIR}/bin/Qt5Core.dll"
-    "${QT_LIB_DIR}/bin/Qt5Gui.dll"
-    "${QT_LIB_DIR}/bin/Qt5Widgets.dll"
+    $<TARGET_FILE:Qt6::Core>
+    $<TARGET_FILE:Qt6::Gui>
+    $<TARGET_FILE:Qt6::Widgets>
+    $<TARGET_FILE:Qt6::Svg>
+    $<TARGET_FILE:Qt6::Xml>
+    $<TARGET_FILE:Qt6::SvgWidgets>
+    $<TARGET_FILE:Qt6::Concurrent>
+    $<TARGET_FILE:Qt6::OpenGL>
+    $<TARGET_FILE:Qt6::OpenGLWidgets>
     DESTINATION ${MARCSLM_INSTALL_BIN_DIR}
     COMPONENT libraries
     OPTIONAL
 )
 
-# Qt Platform Plugin (required for GUI)
-install(FILES "${QT_PLUGINS_DIR}/platforms/qwindows.dll"
-    DESTINATION ${MARCSLM_INSTALL_PLUGIN_DIR}/platforms
-    COMPONENT plugins
-    OPTIONAL
-)
+# Derive Qt6 plugins directory dynamically from Qt6::QWindowsIntegrationPlugin or Qt6::qmake
+set(_qt6_plugins_dir "")
+if(TARGET Qt6::QWindowsIntegrationPlugin)
+    get_target_property(_qt6_qwindows_loc Qt6::QWindowsIntegrationPlugin IMPORTED_LOCATION_RELEASE)
+    if(NOT _qt6_qwindows_loc)
+        get_target_property(_qt6_qwindows_loc Qt6::QWindowsIntegrationPlugin IMPORTED_LOCATION)
+    endif()
+    if(_qt6_qwindows_loc)
+        get_filename_component(_qt6_platforms_dir "${_qt6_qwindows_loc}" DIRECTORY)
+        get_filename_component(_qt6_plugins_dir "${_qt6_platforms_dir}" DIRECTORY)
+    endif()
+endif()
+if(NOT _qt6_plugins_dir AND TARGET Qt6::qmake)
+    get_target_property(_qt6_qmake_loc Qt6::qmake IMPORTED_LOCATION)
+    if(_qt6_qmake_loc)
+        get_filename_component(_qt6_bin_dir "${_qt6_qmake_loc}" DIRECTORY)
+        get_filename_component(_qt6_plugins_dir "${_qt6_bin_dir}/../plugins" ABSOLUTE)
+    endif()
+endif()
 
-# Qt Image Format Plugins
-install(DIRECTORY "${QT_PLUGINS_DIR}/imageformats/"
-    DESTINATION ${MARCSLM_INSTALL_PLUGIN_DIR}/imageformats
-    COMPONENT plugins
-    OPTIONAL
-)
+if(_qt6_plugins_dir AND EXISTS "${_qt6_plugins_dir}")
+    # Qt6 Platform Plugin (required for GUI)
+    install(FILES "${_qt6_plugins_dir}/platforms/qwindows.dll"
+        DESTINATION ${MARCSLM_INSTALL_PLUGIN_DIR}/platforms
+        COMPONENT plugins
+        OPTIONAL
+    )
 
-# Qt Icon Engine Plugins
-install(DIRECTORY "${QT_PLUGINS_DIR}/iconengines/"
-    DESTINATION ${MARCSLM_INSTALL_PLUGIN_DIR}/iconengines
-    COMPONENT plugins
-    OPTIONAL
-)
+    # Qt6 Styles, Image Format, and Icon Engine Plugins
+    install(DIRECTORY "${_qt6_plugins_dir}/styles/"
+        DESTINATION ${MARCSLM_INSTALL_PLUGIN_DIR}/styles
+        COMPONENT plugins
+        OPTIONAL
+    )
+    install(DIRECTORY "${_qt6_plugins_dir}/imageformats/"
+        DESTINATION ${MARCSLM_INSTALL_PLUGIN_DIR}/imageformats
+        COMPONENT plugins
+        OPTIONAL
+    )
+    install(DIRECTORY "${_qt6_plugins_dir}/iconengines/"
+        DESTINATION ${MARCSLM_INSTALL_PLUGIN_DIR}/iconengines
+        COMPONENT plugins
+        OPTIONAL
+    )
+endif()
 
 # ---------------------------
 # Documentation Installation
@@ -130,7 +162,7 @@ set(CPACK_PACKAGE_VERSION "${CPACK_PACKAGE_VERSION_MAJOR}.${CPACK_PACKAGE_VERSIO
 
 # Install directory
 set(CPACK_PACKAGE_INSTALL_DIRECTORY "MarcSLM-ControlSystem")
-set(CPACK_PACKAGE_EXECUTABLES "MarcSLM_ControlSystem" "MarcSLM Control System")
+set(CPACK_PACKAGE_EXECUTABLES "MarcSLM_Launcher" "MarcSLM Control System")
 
 # License
 if(EXISTS "${CMAKE_SOURCE_DIR}/LICENSE.txt")
@@ -180,8 +212,8 @@ set(CPACK_NSIS_INSTALL_ROOT "$PROGRAMFILES")
 
 # Shortcuts creation
 set(CPACK_NSIS_CREATE_ICONS_EXTRA
-    "CreateShortCut '$SMPROGRAMS\\$STARTMENU_FOLDER\\MarcSLM Control System.lnk' '$INSTDIR\\bin\\MarcSLM_ControlSystem.exe'"
-    "CreateShortCut '$DESKTOP\\MarcSLM Control System.lnk' '$INSTDIR\\bin\\MarcSLM_ControlSystem.exe'"
+    "CreateShortCut '$SMPROGRAMS\\$STARTMENU_FOLDER\\MarcSLM Control System.lnk' '$INSTDIR\\bin\\MarcSLM_Launcher.exe'"
+    "CreateShortCut '$DESKTOP\\MarcSLM Control System.lnk' '$INSTDIR\\bin\\MarcSLM_Launcher.exe'"
     "CreateShortCut '$SMPROGRAMS\\$STARTMENU_FOLDER\\Documentation.lnk' '$INSTDIR\\doc'"
 )
 
@@ -193,7 +225,7 @@ set(CPACK_NSIS_DELETE_ICONS_EXTRA
 
 # Start menu folder
 set(CPACK_NSIS_MENU_LINKS
-    "bin/MarcSLM_ControlSystem.exe" "MarcSLM Control System"
+    "bin/MarcSLM_Launcher.exe" "MarcSLM Control System"
     "https://marcslm.com" "MarcSLM Website"
 )
 
@@ -230,11 +262,11 @@ message(STATUS "Generator:           ${CPACK_GENERATOR}")
 message(STATUS "Install Dir:         ${CPACK_PACKAGE_INSTALL_DIRECTORY}")
 message(STATUS "")
 message(STATUS "Components:")
-message(STATUS "  • runtime          -> ${MARCSLM_INSTALL_BIN_DIR}/MarcSLM_ControlSystem.exe")
-message(STATUS "  • libraries        -> ${MARCSLM_INSTALL_BIN_DIR}/*.dll")
-message(STATUS "  • plugins          -> ${MARCSLM_INSTALL_PLUGIN_DIR}/")
-message(STATUS "  • data             -> ${MARCSLM_INSTALL_DATA_DIR}/")
-message(STATUS "  • documentation    -> ${MARCSLM_INSTALL_DOC_DIR}/")
+message(STATUS "  ï¿½ runtime          -> ${MARCSLM_INSTALL_BIN_DIR}/MarcSLM_Launcher.exe")
+message(STATUS "  ï¿½ libraries        -> ${MARCSLM_INSTALL_BIN_DIR}/*.dll")
+message(STATUS "  ï¿½ plugins          -> ${MARCSLM_INSTALL_PLUGIN_DIR}/")
+message(STATUS "  ï¿½ data             -> ${MARCSLM_INSTALL_DATA_DIR}/")
+message(STATUS "  ï¿½ documentation    -> ${MARCSLM_INSTALL_DOC_DIR}/")
 message(STATUS "")
 message(STATUS "Output File:         ${CPACK_PACKAGE_FILE_NAME}.exe")
 message(STATUS "============================================================")

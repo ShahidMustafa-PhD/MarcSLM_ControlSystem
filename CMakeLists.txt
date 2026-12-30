@@ -39,8 +39,10 @@ if(NOT CMAKE_PREFIX_PATH)
     set(CMAKE_PREFIX_PATH "C:/vcpkg/installed/x64-windows")
 endif()
 
- find_package(Qt5 REQUIRED COMPONENTS Core Widgets Gui)
- set(_qt_targets Qt5::Core Qt5::Gui Qt5::Widgets)
+set(Qt6_DIR "C:/Qt/6.9.3/msvc2022_64/lib/cmake/Qt6" CACHE PATH "Qt6 CMake config directory")
+# Find Qt6
+find_package(Qt6 REQUIRED COMPONENTS Core Gui Widgets Svg Xml SvgWidgets Concurrent OpenGL OpenGLWidgets)
+set(_qt_targets Qt6::Core Qt6::Gui Qt6::Widgets Qt6::Svg Qt6::Xml Qt6::SvgWidgets Qt6::Concurrent Qt6::OpenGL Qt6::OpenGLWidgets)
 
 
 # ---------------------------
@@ -329,10 +331,41 @@ add_custom_command(TARGET MarcControl POST_BUILD
 )
 
 # ---------------------------
-# POST-BUILD: COPY QT DLLs (optional convenience)
+# POST-BUILD: DEPLOY QT6 RUNTIME & PLUGINS
 # ---------------------------
-# The existing configuration hard-codes a vcpkg path. That breaks when vcpkg is installed elsewhere.
-# If you still want post-build copying, prefer deploying via windeployqt or CMake install rules.
+# Automatically deploy Qt6 DLLs and plugins (e.g., platforms/qwindows.dll)
+# alongside the built executables/DLLs using Qt6's windeployqt without hard-coded paths.
+if(WIN32)
+    set(_qt6_windeployqt "")
+    if(TARGET Qt6::windeployqt)
+        set(_qt6_windeployqt "$<TARGET_FILE:Qt6::windeployqt>")
+    else()
+        get_target_property(_qt6_qmake_exe Qt6::qmake IMPORTED_LOCATION)
+        if(_qt6_qmake_exe)
+            get_filename_component(_qt6_bin_dir "${_qt6_qmake_exe}" DIRECTORY)
+            find_program(_qt6_windeployqt_bin NAMES windeployqt windeployqt6 HINTS "${_qt6_bin_dir}" NO_DEFAULT_PATH)
+            if(_qt6_windeployqt_bin)
+                set(_qt6_windeployqt "${_qt6_windeployqt_bin}")
+            endif()
+        endif()
+    endif()
+
+    if(_qt6_windeployqt)
+        add_custom_command(TARGET MarcControl POST_BUILD
+            COMMAND "${_qt6_windeployqt}"
+                --force
+                $<$<CONFIG:Debug>:--debug>
+                $<$<NOT:$<CONFIG:Debug>>:--release>
+                --no-translations
+                --no-compiler-runtime
+                --dir "$<TARGET_FILE_DIR:MarcControl>"
+                "$<TARGET_FILE:MarcControl>"
+            COMMENT "Deploying Qt6 runtime DLLs and plugins to $<TARGET_FILE_DIR:MarcControl>"
+        )
+    else()
+        message(WARNING "Qt6 windeployqt not found; Qt6 runtime DLLs and plugins will not be auto-deployed.")
+    endif()
+endif()
 
 # Copy open62541 OPC UA library (only if found)
 if(open62541_FOUND)
@@ -344,10 +377,7 @@ if(open62541_FOUND)
     )
 endif()
 
-# ---------------------------
-# POST-BUILD: COPY QT DLLs FOR LAUNCHER (optional convenience)
-# ---------------------------
-# (See note above about avoiding hard-coded paths.)
+# Qt6 runtime deployment is handled by the windeployqt post-build step above.
 
 # ---------------------------
 # OPTIONAL: OPC UA Simulator

@@ -1,255 +1,74 @@
-﻿# MarcSLM Control System
+# MarcSLM Control System
 
-[![CMake](https://img.shields.io/badge/build-CMake-informational)](#build--install)
-[![C++](https://img.shields.io/badge/C%2B%2B-17-blue)](#prerequisites)
-[![Qt](https://img.shields.io/badge/Qt-5-green)](#prerequisites)
-[![OPC%20UA](https://img.shields.io/badge/OPC%20UA-open62541-informational)](https://open62541.org/)
+[![Platform](https://img.shields.io/badge/platform-Windows%20x64-0078D4)](#supported-platforms)
+[![C++](https://img.shields.io/badge/C%2B%2B-17-00599C)](#prerequisites)
+[![Qt](https://img.shields.io/badge/Qt-6.9%20(Widgets%20%2B%20OpenGL%203.3%20Core)-41CD52)](#prerequisites)
+[![CMake](https://img.shields.io/badge/CMake-3.21%2B%20(Ninja%20%2B%20vcpkg)-064F8C)](#build--install)
+[![OPC%20UA](https://img.shields.io/badge/OPC%20UA-open62541-orange)](#architecture)
+[![Version](https://img.shields.io/badge/version-4.1.0-informational)](#license)
 
-Industrial machine-control software for Selective Laser Melting (SLM) that orchestrates RTC5 scan execution, real-time layer streaming, and PLC integration via OPC UA.
+Industrial machine-control, real-time `.marc` layer streaming, and hardware-isolated 3D laser-melting simulation software for **Selective Laser Melting (SLM / DMLS)** metal additive manufacturing.
 
-> **Operational documentation**: see `docs/USER_GUIDE.md`.
-
----
-
-## Table of Contents
-
-- [Overview / Motivation](#overview--motivation)
-- [Features](#features)
-- [Supported Platforms](#supported-platforms)
-- [Build / Install](#build--install)
-  - [Prerequisites](#prerequisites)
-  - [Dependencies (vcpkg)](#dependencies-vcpkg)
-  - [Build Instructions](#build-instructions)
-  - [Packaging (Optional)](#packaging-optional)
-  - [Docker / CI Notes (Optional)](#docker--ci-notes-optional)
-- [Usage](#usage)
-  - [Quick Start (GUI)](#quick-start-gui)
-  - [Production Mode vs Test Mode](#production-mode-vs-test-mode)
-  - [OPC UA Simulator](#opc-ua-simulator)
-  - [Runtime Layout](#runtime-layout)
-- [Architecture](#architecture)
-  - [High-Level Dataflow](#high-level-dataflow)
-  - [Key Components](#key-components)
-  - [Extensibility Points](#extensibility-points)
-- [Code Structure](#code-structure)
-- [Testing](#testing)
-- [CI/CD](#cicd)
-- [Contributing](#contributing)
-- [License](#license)
-- [Acknowledgements / References](#acknowledgements--references)
-- [Known Issues / Limitations](#known-issues--limitations)
-- [Roadmap](#roadmap)
+> **Operator & Developer Reference:** See [`docs/USER_GUIDE.md`](docs/USER_GUIDE.md) for operational workflows and [`docs/media/MEDIA_CHECKLIST.md`](docs/media/MEDIA_CHECKLIST.md) for showcase media assets.
 
 ---
 
-## Overview / Motivation
+## Visual Showcase
 
-Selective Laser Melting control software must coordinate multiple real-time subsystems—laser/scanner motion control, layer-by-layer toolpath streaming, and machine automation (recoater, powder handling, and safety interlocks). This project exists to provide an integrated **machine control layer** that:
+> **Note:** Drop screenshots and exported layer SVGs into [`docs/media/`](docs/media/MEDIA_CHECKLIST.md) to populate the gallery below.
 
-- Streams layer geometry (`.marc`) into scan command blocks suitable for RTC5-class controllers.
-- Applies build-style parameters from JSON (power/speed/wobble/hatch settings).
-- Synchronizes scan execution with a PLC using **OPC UA** handshaking.
-- Provides an operator-facing **Qt GUI** for initialization, process execution, diagnostics, logging, and emergency stop.
+### Industrial Top Ribbon UI & OpenGL 3.3 Core 3D Simulation
 
-**Target users**
+| Startup & Ribbon Workspace | 3D Laser-Melting Simulation |
+| :---: | :---: |
+| ![Startup Ribbon UI](docs/media/gui/ribbon-startup.png) | ![3D Laser Melting Simulation](docs/media/gui/sim-3d-melting.png) |
+| *Top Ribbon (`Machine` tab), Mode Status pill, pinned `EMERGENCY STOP`, 3D viewport, `Ctrl+L` Progress Log, and Machine Telemetry dock.* | *Tier-1 sintered-metal strata (128 MB VRAM cap), Tier-2 active layer, glowing laser spot + hot wake, `SimTelemetryHud`, and 22-segment `ThermalLegendWidget`.* |
 
-- Controls/software engineers integrating an SLM machine stack.
-- Manufacturing/automation teams validating process sequences and PLC handshakes.
-- Researchers prototyping scan strategies using real scanner hardware or a simulator.
+| Wireframe & Speed-Multiplier Playback | OPC UA Telemetry & Progress Log |
+| :---: | :---: |
+| ![Wireframe Mode](docs/media/gui/sim-wireframe-mode.png) | ![OPC UA Telemetry](docs/media/gui/opcua-telemetry.png) |
+| *Outer-perimeter wireframe mode with `Simulation` tab controls (`1x..1000x` speed multiplier and cancellable layer seek).* | *Live OPC UA / PLC layer handshake and structured Progress Log output.* |
 
-**Industrial / scientific significance**
+### Layer Inspection & Thermal Classification SVGs
 
-- Deterministic coordination of scan execution with machine motion reduces layer defects and improves repeatability.
-- A clean separation between *geometry streaming* and *execution* enables higher-throughput path pipelines and consistent parameter application.
-- OPC UA integration supports modern automation interoperability and testability.
-
----
-
-## Features
-
-### Key capabilities
-
-- **Qt 5 GUI** for operator workflows, project management, and diagnostics.
-- **Production mode**: stream `.marc` slice data + JSON build styles with PLC synchronization.
-- **Test mode**: generate synthetic layers without requiring a `.marc` file or PLC.
-- **RTC5 integration** (vendor DLL + correction data) for scanner control.
-- **OPC UA integration** using `open62541`.
-- **SVG export** of layers for inspection and traceability.
-
-### Modules / components overview
-
-| Component | Purpose |
-|---|---|
-| `launcher/` | GUI entry points and `MainWindow` / project management. |
-| `controllers/` | High-level orchestration (process, scanner, OPC UA, streaming, worker/thread ownership). |
-| `io/` | `.marc` streaming reader, JSON build-style parsing (nlohmann/json), RTC command block generation, SVG writer. |
-| `scanner/` | RTC5 scanner wrapper (`Scanner`) and device-level operations. |
-| `opcserver/` | OPC UA integration implementation. |
-| `OPCUASimulator/` | Standalone simulator target to emulate an OPC UA endpoint for integration testing. |
+| `.marc` v2 22-Segment Thermal SVG | Legacy `.marc` v1 Layer SVG |
+| :---: | :---: |
+| ![Marc v2 Thermal SVG](docs/media/layers/layer-thermal-v2.svg) | ![Marc v1 Layer SVG](docs/media/layers/layer-hatches-v1.svg) |
+| *22-segment thermal classification export (`io/marcv2svg.*`).* | *Legacy `.marc` v1 slice geometry export (`io/writeSVG.*`).* |
 
 ---
 
-## Supported Platforms
+## Key Capabilities
 
-- **Windows (primary / expected)**: MSVC + Qt5 + vendor RTC5 runtime.
-- **Linux/macOS**: not currently first-class; significant work may be required due to
-  - vendor RTC5 library availability,
-  - Windows-specific toolchain assumptions in `CMakeLists.txt` (e.g., `C:/vcpkg/...`).
+### 1. Industrial Qt 6 Top Ribbon GUI (`launcher/`)
+- **Ribbon Architecture (`RibbonBar`):** Quick Access Strip, live Mode Status pill, always-visible pinned **`EMERGENCY STOP`** button, and collapsible (`Ctrl+F1`) command tabs (`File`, `Machine`, `Process`, `Simulation`, `View`, `Help`).
+- **Modular DLL / Launcher Split:** `MarcSLM_Launcher.exe` applies staged updates (`updates/MarcControl.dll.new`) and dynamically loads `MarcControl.dll` via `QLibrary` through 8 `extern "C"` exports (`launcher/MarcControl.h`).
+- **Operator Diagnostics:** Toggleable full-width Progress Log (`Ctrl+L`) backed by `StructuredLogBuffer`, plus a Machine Telemetry dock and `QSettings` layout persistence.
 
----
+### 2. Hardware-Isolated 3D Laser-Melting Simulation (`controllers/`, `launcher/SimViewport3D.*`)
+- **Strict Hardware Isolation:** `SimLayerCompiler`, `SimPlaybackController`, `SimViewport3D`, `SimTelemetryHud`, and `ThermalLegendWidget` include **zero** scanner, RTC5, or OPC UA headers.
+- **OpenGL 3.3 Core + 4x MSAA (`SimViewport3D`):**
+  - Dimensioned build plate with millimeter grid and gas-flow direction arrow.
+  - **Tier-1 Growing 3D Part:** Chunked GPU VBO pool rendering either **Shaded Sintered-Metal Strata** or **Outer-Perimeter Wireframe**, bounded at a **128 MB VRAM** cap.
+  - **Tier-2 Active Melting Layer:** Full vector fidelity with constant-screen-size glowing red laser dot and hot wake.
+- **Streaming Physics Playback (`SimPlaybackController`):** Bounded 2-layer lookahead worker thread, cancellable layer seek, and a 60 Hz speed-multiplier clock (`1x..1000x` + custom multiplier).
 
-## Build / Install
+### 3. `.marc` v1 & `.marc` v2 Binary Format Pipeline (`io/`)
+- **Dual-Format Dispatch (`io/marcformatdispatch.*`):** Automatically distinguishes Legacy `.marc` v1 (`StreamingMarcReader` + JSON `buildstyle.*`) from `.marc` v2 by inspecting `headerSize == 256` rather than `version` alone.
+- **`.marc` v2 Self-Contained Specification (`io/MarcFormatV2.hpp`):**
+  - Standalone zero-dependency C++17 specification with a fixed 256-byte `MarcHeaderV2`, little-endian serialization, and IEEE-754 `float32` XY coordinates (build-plate center `(0, 0)`, plate top `Z = 0.0 mm`).
+  - Optional **IEEE-802.3 CRC32** integrity verification (`MARC_HDR_FLAG_CRC32_ENABLED`).
+  - Embedded `LaserParamRecord` entries, random-access layer index, job metadata (`MARC_HDR_FLAG_HAS_JOB_META`), and per-part config/support flags.
+  - **5 Structural Primitives** (`Hatch`, `Polyline`, `Polygon`, `Point`, `Circle`) and **22 Semantic Thermal Segment Types** (`GeometryType` `101..122`, mapping 1:1 to `ThermalSegmentType` `1..22` across core/shell contours, overhang/normal hatches, supports, and point sequences).
+- **Job Validation & SVG Export:** Pre-flight `.marc` v2 validation (`io/marcv2jobvalidator.*`) and 2D SVG export (`io/marcv2svg.*`, `io/writeSVG.*`).
 
-### Prerequisites
-
-- **CMake**: 3.16+
-- **Compiler**:
-  - Windows: MSVC (x64)
-  - Linux/macOS: Clang/GCC (C++17) *only if dependencies are available and paths are adjusted*
-- **Qt**: Qt 5 (`Core`, `Gui`, `Widgets`)
-- **vcpkg** (recommended): used for dependency acquisition
-- **Dependencies**:
-  - `nlohmann_json`
-  - `open62541`
-
-Hardware builds additionally require vendor RTC5 files located in `RTC5 Files/`:
-
-- `RTC5DLLx64.lib` / `RTC5DLLx64.dll`
-- `RTC5Dat.dat`
-- `RTC5expl.c` and associated headers
-
-### Dependencies (vcpkg)
-
-The current CMake configuration expects dependencies in a `vcpkg` x64 installation (defaults reference `C:/vcpkg/installed/x64-windows`).
-
-Example (PowerShell) dependency install:
-
-```powershell
-vcpkg install qt5-base:x64-windows
-vcpkg install nlohmann-json:x64-windows
-vcpkg install open62541:x64-windows
-```
-
-If your `vcpkg` location differs, update `CMAKE_PREFIX_PATH` and (if used) `open62541_DIR` in the top-level `CMakeLists.txt`.
-
-### Build Instructions
-
-#### Windows (MSVC, x64)
-
-```powershell
-cmake -S . -B build -A x64 -DCMAKE_TOOLCHAIN_FILE=C:/vcpkg/scripts/buildsystems/vcpkg.cmake
-cmake --build build --config Release
-```
-
-Artifacts are staged to the repository-local `install/` directory (see `RUNTIME_OUTPUT_DIRECTORY` in `CMakeLists.txt`).
-
-Run:
-
-```powershell
-.\install\MarcSLM_Launcher.exe
-```
-
-#### Linux (experimental)
-
-Linux builds require:
-
-- A Qt5 development environment discoverable by CMake (`Qt5::Core`, `Qt5::Widgets`).
-- `open62541` and `nlohmann_json` discoverable by CMake.
-- Replacing Windows-specific paths and the RTC5 vendor dependency.
-
-```bash
-cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
-cmake --build build
-```
-
-#### macOS (experimental)
-
-Similar constraints as Linux apply. You will likely need to set `CMAKE_PREFIX_PATH` to your Qt installation and remove/replace RTC5-specific linkage.
-
-```bash
-cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
-cmake --build build
-```
-
-### Packaging (Optional)
-
-Installer/packaging scaffolding exists under `cmake/installer/` (CPack/NSIS oriented). A typical packaging workflow is:
-
-```powershell
-cmake -S . -B build -A x64 -DCMAKE_TOOLCHAIN_FILE=C:/vcpkg/scripts/buildsystems/vcpkg.cmake
-cmake --build build --config Release
-cpack --config build/CPackConfig.cmake
-```
-
-### Docker / CI Notes (Optional)
-
-No Dockerfile is currently provided.
-
-For CI on Windows runners:
-
-- Install dependencies via `vcpkg` (cache `installed/`).
-- Provide RTC5 vendor binaries via secure artifacts (do not commit redistributables unless permitted).
-- Build with CMake and publish `install/` as an artifact.
-
----
-
-## Usage
-
-### Quick Start (GUI)
-
-1. Build the repository (see [Build Instructions](#build-instructions)).
-2. Launch the GUI:
-
-   ```powershell
-   .\install\MarcSLM_Launcher.exe
-   ```
-
-3. Create/open a project.
-4. Attach inputs:
-   - `.marc` scan data via the `Project` menu.
-   - JSON configuration (build styles) via the `Project` menu.
-5. Initialize subsystems:
-   - `Initialize OPC`
-   - `Initialize Scanner`
-6. Start processing:
-   - `Run -> Start Process` for production mode, or
-   - `Test SLM Process` for synthetic layer execution.
-
-For detailed UI workflow and troubleshooting, refer to `docs/USER_GUIDE.md`.
-
-### Production Mode vs Test Mode
-
-| Mode | Purpose | Inputs | PLC/OPC UA | Typical use |
-|---|---|---|---|---|
-| Production | Real layer streaming and synchronization | `.marc` + JSON | Required (recommended) | Manufacturing runs, full integration tests |
-| Test | Synthetic layers for scanner validation | GUI parameters | Not required | Bench tests, safe validation, diagnostics |
-
-### OPC UA Simulator
-
-A standalone simulator target `OPCUASimulator` is included for development.
-
-Build (from repo root):
-
-```powershell
-cmake -S . -B build -A x64 -DCMAKE_TOOLCHAIN_FILE=C:/vcpkg/scripts/buildsystems/vcpkg.cmake
-cmake --build build --config Release --target OPCUASimulator
-```
-
-Run:
-
-```powershell
-.\install\OPCUASimulator.exe
-```
-
-### Runtime Layout
-
-After a successful build, `install/` is used as the runtime staging directory:
-
-- `install/MarcControl.dll` (main shared library)
-- `install/MarcSLM_Launcher.exe` (GUI launcher)
-- `install/OPCUASimulator.exe` (optional)
-- `install/RTC5DLLx64.dll`, `install/RTC5Dat.dat` (hardware runtime)
-- `install/platforms/qwindows.dll` (Qt platform plugin)
+### 4. Real-Time Hardware Control & Safety (`scanner/`, `opcserver/`, `OPCUAServer/`, `OPCUASimulator/`)
+- **SCANLAB RTC5 Integration (`scanner/Scanner.*`):** Serialized process-wide access via the `RTC5DLLManager` singleton with atomic reference counting; converts `.marc` layers into `RTCCommandBlock`s.
+- **OPC UA Client & Production Server (`open62541`):**
+  - Synchronizes powder ("surface") cylinders and build sequences with a CoDeSys PLC over OPC UA (`Layer_Ready`, `SurfaceStepFlag`, `LaySurface*`, `StartUp*` request/acknowledge handshake).
+  - Standalone `OPCUAServer.exe` with `FailSafeController`, optional Modbus TCP CoDeSys bridge (`unofficial-libmodbus`), and thread-safe `PlcStateContainer::lock()` RAII guard.
+  - Standalone `OPCUASimulator.exe` for local development and handshake testing without physical PLC hardware.
+- **Safety Invariants:** Fail-safe defaults (`FailSafeController::writeSafeState`, `PlcState::resetToSafe` without inventing zero positions), sticky `SafetyState::EMERGENCY`, explicit laser arming, and mechanical position limits (`slm_opcua::limits`: `+/-500000` microns, `MAX_LAYER_COUNT` `100000`, `MAX_DELTA_STEP` `10000`).
 
 ---
 
@@ -258,155 +77,116 @@ After a successful build, `install/` is used as the runtime staging directory:
 ### High-Level Dataflow
 
 ```text
-          +--------------------+           +----------------------+
-          | Qt GUI             |           | PLC / Automation      |
-          | `launcher/`        |           | OPC UA endpoint       |
-          +---------+----------+           +----------+-----------+
-                    |                                 ^
-                    v                                 |
-          +--------------------+        handshake      |
-          | Process controller |<----------------------+
-          | `controllers/`     |
-          +---------+----------+
-                    |
-                    v
-          +--------------------+      +-------------------+
-          | Scan streaming      |----->| RTC command blocks |
-          | `controllers/`      |      | `io/`             |
-          +---------+----------+       +-------------------+
-                    |
-         stream .marc| + apply JSON
-                    v
-          +--------------------+      +-------------------+
-          | Scanner controller  |----->| RTC5 DLL / hardware |
-          | `controllers/`      |      | `scanner/`         |
-          +--------------------+      +-------------------+
+  .marc v1 / v2 File
+         |
+         +--> [Simulation Mode (Hardware-Isolated)]
+         |       SimPlaybackController (2-layer lookahead, 60 Hz clock)
+         |         -> SimLayerCompiler (timed mark/jump/point + Tier-1 strata)
+         |         -> SimViewport3D (OpenGL 3.3 Core, 128 MB VRAM cap)
+         |
+         +--> [Production Mode (Live Hardware)]
+                 StreamingMarcReader / MarcV2Reader
+                   -> RTCCommandBlock (io/)
+                   -> ScanStreamingManager (producer/consumer threads)
+                   -> Scanner / RTC5DLLManager (scanner/) ---> SCANLAB RTC5
+                        ^
+                        | request/acknowledge layer handshake
+                        v
+                   SLMWorkerManager (dedicated OPC UA thread)
+                     -> OPCServerManagerUA (opcserver/) <---> OPCUAServer / PLC
 ```
 
-### Key Components
+### Repository Layout
 
-- `controllers/processcontroller.*`
-  - Owns the high-level process state machine (start/pause/stop, emergency stop).
-- `controllers/scanstreamingmanager.*`
-  - Producer/consumer streaming: `.marc` reader → command blocks → scanner owner thread.
-- `controllers/opccontroller.*`
-  - OPC UA integration for synchronization and state exchange.
-- `controllers/scannercontroller.*` + `scanner/Scanner.*`
-  - Initialization, diagnostics, and execution against RTC5 runtime.
-- `io/streamingmarcreader.*`
-  - Slice streaming from `.marc`.
-- `io/buildstyle.*`
-  - Build-style parsing and mapping.
-
-### Extensibility Points
-
-- Extend JSON schema parsing in `io/buildstyle.*` and propagate into `io/rtccommandblock.*`.
-- Add scan-strategy conversions in the streaming pipeline (`controllers/scanstreamingmanager.*` + `io/`).
-- Encapsulate PLC handshake changes in `controllers/opccontroller.*` while keeping `controllers/processcontroller.*` stable.
-
----
-
-## Code Structure
-
-This repository is organized by function:
-
-| Path | Purpose |
+| Path | Contents |
 |---|---|
-| `launcher/` | Qt GUI entry points (`MainWindow`), project management, DLL entry. |
-| `controllers/` | Control-layer orchestration and multithreading (scanner/OPC/process/streaming). |
-| `io/` | File formats (`.marc`), JSON config, RTC command generation, SVG export. |
-| `scanner/` | Scanner abstraction wrapping the RTC5 library. |
-| `opcserver/` | OPC UA logic and server/client glue. |
-| `OPCUASimulator/` | Standalone simulator executable. |
-| `cmake/` | Versioning and packaging modules. |
-| `docs/` | Operator and developer documentation. |
-| `install/` | Local staging folder for runtime artifacts (generated). |
+| `launcher/` | `MarcSLM_Launcher` (`main.cpp`), `MarcControl.dll` entry (`MarcControlEntry.cpp`, `MarcControl.h`), `MainWindow`, `ProjectManager`, `RibbonBar`, `RibbonIcons`, `SimViewport3D`, `SimTelemetryHud`, `ThermalLegendWidget` |
+| `controllers/` | `ProcessController`, `ScannerController`, `OPCController`, `ScanStreamingManager`, `SLMWorkerManager`, `SimulationManager`, `SimLayerCompiler`, `SimPlaybackController`, `StructuredLogBuffer` |
+| `io/` | `MarcFormatV2.hpp/.cpp`, `marcformatdispatch.*`, `marcv2jobvalidator.*`, `marcv2svg.*`, `thermalsegmentpalette.h`, `readSlices.*`, `streamingmarcreader.*`, `file2RTC.*`, `rtccommandblock.*`, `buildstyle.*`, `writeSVG.*`, vendored `nlohmann/json` |
+| `scanner/` | `Scanner.*` (RTC5 wrapper) and `Demo3.cpp` (standalone console demo) |
+| `opcserver/` | `opcserverua.*` (OPC UA client merged into `MarcControl.dll`) |
+| `OPCUAServer/` | Standalone production OPC UA server (`slm_opcua_server`, `fail_safe_controller`, `codesys_plc_interface`, `plc_state`) |
+| `OPCUASimulator/` | Standalone local OPC UA simulator (`opcua_sim_server`) |
+| `cmake/` | `Version.cmake` and `cmake/installer/CMakeLists.txt` (optional CPack/NSIS packaging) |
+| `docs/` | `USER_GUIDE.md` and `docs/media/` showcase assets |
 
 ---
 
-## Testing
+## Supported Platforms & Prerequisites
 
-No dedicated `tests/` target is currently defined.
+### Supported Platforms
+- **Windows x64 only:** Root `CMakeLists.txt` enforces `CMAKE_SIZEOF_VOID_P EQUAL 8` and raises `FATAL_ERROR` on 32-bit configurations.
 
-Recommended engineering practice for expanding test coverage:
-
-- Unit tests for JSON/build-style parsing and `.marc` conversion logic.
-- Integration tests using `OPCUASimulator` to validate handshake behavior.
-
-Suggested frameworks:
-
-- GoogleTest (via `vcpkg`), or
-- Qt Test (if aligning with Qt tooling).
-
----
-
-## CI/CD
-
-No pipeline files are included by default.
-
-Suggested baseline:
-
-- GitHub Actions (Windows runner)
-  - dependency restore via `vcpkg`
-  - CMake configure/build
-  - `ctest` execution when tests exist
-  - artifact publication of `install/`
-- Release automation
-  - CPack/NSIS installer generation
-  - code signing (if required)
+### Prerequisites
+- **Compiler:** MSVC (`cl.exe`, Visual Studio 2022/2026 x64 Native Tools Command Prompt) with C++17 (`CMAKE_CXX_STANDARD 17`, `CMAKE_CXX_EXTENSIONS OFF`)
+- **Build Tools:** CMake >= 3.16 (`CMakePresets.json` requires >= 3.21), Ninja, `vcpkg`
+- **Qt 6:** `Core`, `Gui`, `Widgets`, `Svg`, `Xml`, `SvgWidgets`, `Concurrent`, `OpenGL`, `OpenGLWidgets` (configured via `Qt6_DIR` or `CMAKE_PREFIX_PATH`; auto-deployed post-build via `Qt6::windeployqt`)
+- **vcpkg Packages:**
+  - `nlohmann-json:x64-windows` (required)
+  - `open62541:x64-windows` (optional for `MarcControl`, required for `OPCUAServer` and `OPCUASimulator`)
+  - `libmodbus:x64-windows` (optional for `OPCUAServer` CoDeSys PLC Modbus TCP)
+- **Vendor Hardware SDK (local, not tracked in Git):** SCANLAB RTC5 files in `RTC5 Files/` (`RTC5DLLx64.lib`, `RTC5DLLx64.dll`, `RTC5expl.c`, `RTC5Dat.dat`, `RTC5Out.out`, `RTC5RBF.rbf`).
 
 ---
 
-## Contributing
+## Build & Install
 
-1. Fork the repository.
-2. Create a topic branch from `main` (`feature/<topic>` or `fix/<topic>`).
-3. Keep changes focused and submit a pull request.
+Run from an **x64 Native Tools Command Prompt** (so `INCLUDE`, `LIB`, and `cl.exe` are initialized):
 
-Pull requests should include:
+```powershell
+# Configure (x64-release or x64-debug)
+cmake --preset x64-release
 
-- A clear problem statement and rationale.
-- Build instructions or logs (toolchain and configuration).
-- Tests or validation steps where applicable.
+# Build all targets and deploy Qt6 + RTC5 + open62541 runtime files to install/
+cmake --build --preset x64-release
+```
 
-Coding standards:
+To override the Qt6 location when porting to another machine:
 
-- C++17.
-- Deterministic ownership and explicit thread boundaries.
-- Avoid UI-thread blocking work; keep hardware I/O isolated.
-- Keep dependencies explicit in `CMakeLists.txt`.
+```powershell
+cmake --preset x64-release -DQt6_DIR="C:/path/to/Qt/6.x.x/msvc2022_64/lib/cmake/Qt6"
+```
+
+### Staged Outputs (`install/`)
+All executables, shared libraries, and runtime plugins are staged into `install/`:
+- `MarcSLM_Launcher.exe` + `MarcControl.dll`
+- `OPCUAServer.exe` + `OPCUASimulator.exe` + `Demo3.exe`
+- Qt6 DLLs and plugins (`platforms/qwindows.dll`, `styles/`, `imageformats/`, `iconengines/`, `tls/`) deployed automatically by `Qt6::windeployqt`
+- `open62541.dll` and RTC5 runtime files (`RTC5DLLx64.dll`, `RTC5Dat.dat`, `RTC5Out.out`, `RTC5RBF.rbf`)
+
+Run the application:
+
+```powershell
+.\install\MarcSLM_Launcher.exe
+```
+
+### Optional Windows Installer (CPack / NSIS)
+Packaging scaffolding is located in [`cmake/installer/CMakeLists.txt`](cmake/installer/CMakeLists.txt) (not included by default in the root build). Include it from `CMakeLists.txt` when generating an NSIS installer via `cpack`.
+
+---
+
+## Architectural Performance & Benchmark Template
+
+The codebase uses the following verified architectural mechanisms for real-time responsiveness:
+- **Zero-blocking UI thread:** `.marc` I/O and `RTCCommandBlock` generation run on producer/consumer threads (`ScanStreamingManager`), OPC UA runs on a dedicated `SLMWorkerManager` thread, and simulation lookahead is bounded to 2 layers (`SimPlaybackController`).
+- **Bounded GPU memory:** `SimViewport3D` caps Tier-1 chunked VBO memory at **128 MB VRAM** with Ramer-Douglas-Peucker perimeter simplification.
+
+Measured runtime benchmarks (not recorded in repository — fill from local benchmark runs):
+
+| Metric | Target / Workload | Measured Result |
+|---|---|---|
+| `.marc` v2 layer compile time | Layer count / vector count | `TBD — fill from local benchmark run` |
+| Peak Tier-1 VRAM usage | Multi-layer 3D part | `TBD — fill from local benchmark run (capped at 128 MB)` |
+| Simulation frame rate (`SimViewport3D`) | Active melting + Tier-1 strata | `TBD — fill from local benchmark run (60 Hz physics clock)` |
+
+---
+
+## Testing Status
+
+There is currently **no automated test suite** in this repository (`testPresets` is empty in `CMakePresets.json` and `enable_testing()` is not enabled). Use `OPCUASimulator.exe` and `Simulation` mode for local integration and visualization verification.
 
 ---
 
 ## License
 
-See `LICENSE.txt`.
-
-- **SPDX identifier**: `LicenseRef-Proprietary`
-- Summary: proprietary end-user license; redistribution/modification require separate authorization.
-
----
-
-## Acknowledgements / References
-
-- Qt: https://www.qt.io/
-- open62541 (OPC UA): https://open62541.org/
-- nlohmann/json: https://github.com/nlohmann/json
-- RTC5 interface: vendor-provided runtime and headers in `RTC5 Files/`
-
----
-
-## Known Issues / Limitations
-
-- Build scripts include **hard-coded Windows paths** (e.g., `C:/vcpkg/...`) and may require adjustment.
-- Hardware builds depend on vendor libraries that may not be redistributable.
-- No first-class unit test targets are currently defined.
-
----
-
-## Roadmap
-
-- Improve portability (remove hard-coded dependency paths; add CMake presets).
-- Add `ctest`-driven unit tests for `io/` parsing and conversion.
-- Add headless regression mode for streaming pipeline validation.
-- Add CI packaging and release automation.
+Proprietary End-User License Agreement — see [`LICENSE.txt`](LICENSE.txt) (`VolMarc v3 - MarcSLM Machine Control System`, Copyright © 2024 MarcSLM Technologies).

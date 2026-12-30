@@ -85,5 +85,8 @@ pki/
 *.pfx
 *.p12
 
+# --- Showcase media (keep agent context focused on source code) ---
+docs/media/
+
 # --- Large or stale documentation (source code wins over these) ---
 OPCUAServer/*.md
